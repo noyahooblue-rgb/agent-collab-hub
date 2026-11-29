@@ -1,0 +1,709 @@
+import { appendAuditEvent, appendEtaHistory } from "./audit.ts";
+import {
+  HubError,
+  JOB_PRIORITIES,
+  JOB_STATUSES,
+  JOB_TYPES,
+  type Env,
+  type EtaHistoryEntry,
+  type JobPriority,
+  type JobRow,
+  type JobStatus,
+  type JobType,
+  type JobView,
+  type Member,
+} from "./types.ts";
+import {
+  addMinutesIso,
+  generateJobId,
+  isMemberAddressed,
+  nowIso,
+  parseLeaseMinutes,
+  safeJsonParseStringArray,
+} from "./utils.ts";
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function parseOptionalString(value: unknown, fieldName: string): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string") {
+    throw new HubError("INVALID_INPUT", `'${fieldName}' must be a string`);
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function parseStringArray(value: unknown, fieldName: string): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
+    throw new HubError("INVALID_INPUT", `'${fieldName}' must be an array of strings`);
+  }
+  return value;
+}
+
+function parseEnum<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  fallback: T,
+  fieldName: string,
+): T {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "string" || !allowed.includes(value as T)) {
+    throw new HubError(
+      "INVALID_INPUT",
+      `'${fieldName}' must be one of: ${allowed.join(", ")}`,
+    );
+  }
+  return value as T;
+}
+
+export function formatJobRow(row: JobRow, etaHistory?: EtaHistoryEntry[]): JobView {
+  const view: JobView = {
+    job_id: row.id,
+    title: row.title,
+    details: row.details,
+    links: safeJsonParseStringArray(row.links),
+    status: row.status,
+    project: row.project,
+    milestone: row.milestone,
+    from_member: row.from_member,
+    to_member: row.to_member,
+    to_role: row.to_role,
+    type: row.type,
+    reply_to: row.reply_to,
+    priority: row.priority,
+    steps: row.steps !== null ? safeJsonParseStringArray(row.steps) : null,
+    current_step: row.current_step,
+    eta: row.eta,
+    claimed_by: row.claimed_by,
+    claimed_at: row.claimed_at,
+    lease_expires_at: row.lease_expires_at,
+    block_reason: row.block_reason,
+    block_waiting_on: row.block_waiting_on,
+    result_text: row.result_text,
+    result_links: row.result_links !== null ? safeJsonParseStringArray(row.result_links) : null,
+    result_revisions: row.result_revisions,
+    closed_at: row.closed_at,
+    closed_by: row.closed_by,
+    closed_via: row.closed_via,
+    close_note: row.close_note,
+    error: row.error,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+  if (etaHistory !== undefined) {
+    view.eta_history = etaHistory;
+  }
+  return view;
+}
+
+async function getJobRowOrThrow(db: D1Database, jobId: string): Promise<JobRow> {
+  if (!isNonEmptyString(jobId)) {
+    throw new HubError("INVALID_INPUT", "'job_id' is required");
+  }
+  const row = await db
+    .prepare("SELECT * FROM jobs WHERE id = ? LIMIT 1")
+    .bind(jobId.trim())
+    .first<JobRow>();
+  if (!row) {
+    throw new HubError("NOT_FOUND", `Job '${jobId}' not found`, 404);
+  }
+  return row;
+}
+
+async function getEtaHistory(db: D1Database, jobId: string): Promise<EtaHistoryEntry[]> {
+  const res = await db
+    .prepare(
+      `SELECT eta, reason, changed_at, changed_by
+       FROM eta_history
+       WHERE job_id = ?
+       ORDER BY changed_at ASC, id ASC`,
+    )
+    .bind(jobId)
+    .all<EtaHistoryEntry>();
+  return res.results ?? [];
+}
+
+export async function submitTask(
+  db: D1Database,
+  actor: Member,
+  input: Record<string, unknown>,
+): Promise<JobView> {
+  if (!isNonEmptyString(input.title)) {
+    throw new HubError("INVALID_INPUT", "'title' is required and must be non-empty");
+  }
+  if (!isNonEmptyString(input.details)) {
+    throw new HubError("INVALID_INPUT", "'details' is required and must be non-empty");
+  }
+
+  const title = input.title.trim();
+  const details = input.details;
+  const type: JobType = parseEnum(input.type, JOB_TYPES, "task", "type");
+  const priority: JobPriority = parseEnum(input.priority, JOB_PRIORITIES, "normal", "priority");
+  const links = parseStringArray(input.links, "links");
+  let project = parseOptionalString(input.project, "project");
+  let milestone = parseOptionalString(input.milestone, "milestone");
+  const toMember = parseOptionalString(input.to_member, "to_member");
+  const toRole = parseOptionalString(input.to_role, "to_role");
+  const replyTo = parseOptionalString(input.reply_to, "reply_to");
+  const eta = parseOptionalString(input.eta, "eta");
+
+  let stepsJson: string | null = null;
+  if (input.steps !== undefined && input.steps !== null) {
+    const steps = parseStringArray(input.steps, "steps");
+    if (steps.some((s) => s.trim().length === 0)) {
+      throw new HubError("INVALID_INPUT", "'steps' entries must be non-empty strings");
+    }
+    if (steps.length > 0) {
+      stepsJson = JSON.stringify(steps);
+    }
+  }
+  if (type === "task" && stepsJson === null) {
+    throw new HubError("INVALID_INPUT", "'steps' is required and must be non-empty when type is 'task'");
+  }
+
+  let currentStep = 0;
+  if (input.current_step !== undefined && input.current_step !== null) {
+    if (
+      typeof input.current_step !== "number" ||
+      !Number.isInteger(input.current_step) ||
+      input.current_step < 0
+    ) {
+      throw new HubError("INVALID_INPUT", "'current_step' must be a non-negative integer");
+    }
+    currentStep = input.current_step;
+  }
+
+  let parentJob: JobRow | null = null;
+  if (replyTo !== null) {
+    parentJob = await getJobRowOrThrow(db, replyTo);
+    if (project === null) project = parentJob.project;
+    if (milestone === null) milestone = parentJob.milestone;
+  }
+
+  const now = nowIso();
+  const jobId = generateJobId();
+
+  // from_member is always stamped by the server from the authenticated token
+  await db
+    .prepare(
+      `INSERT INTO jobs (
+        id, title, details, links, status, project, milestone,
+        from_member, to_member, to_role, type, reply_to, priority,
+        steps, current_step, eta, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      jobId,
+      title,
+      details,
+      JSON.stringify(links),
+      project,
+      milestone,
+      actor.id,
+      toMember,
+      toRole,
+      type,
+      replyTo,
+      priority,
+      stepsJson,
+      currentStep,
+      eta,
+      now,
+      now,
+    )
+    .run();
+
+  await appendAuditEvent(db, {
+    jobId,
+    actor: actor.id,
+    action: "submit",
+    payload: {
+      type,
+      priority,
+      project,
+      milestone,
+      to_member: toMember,
+      to_role: toRole,
+      reply_to: replyTo,
+    },
+    at: now,
+  });
+
+  if (parentJob !== null) {
+    const closeRes = await db
+      .prepare(
+        `UPDATE jobs
+         SET status = 'done',
+             closed_at = ?,
+             closed_by = ?,
+             closed_via = ?,
+             updated_at = ?
+         WHERE id = ?
+           AND status NOT IN ('done', 'failed')`,
+      )
+      .bind(now, actor.id, jobId, now, parentJob.id)
+      .run();
+
+    if ((closeRes.meta.changes ?? 0) > 0) {
+      await appendAuditEvent(db, {
+        jobId: parentJob.id,
+        actor: actor.id,
+        action: "close",
+        payload: {
+          closed_via: jobId,
+          reason: "auto_close_on_reply",
+        },
+        at: now,
+      });
+    }
+  }
+
+  const created = await getJobRowOrThrow(db, jobId);
+  return formatJobRow(created);
+}
+
+export async function replyTask(
+  db: D1Database,
+  actor: Member,
+  input: Record<string, unknown>,
+): Promise<JobView> {
+  if (!isNonEmptyString(input.job_id)) {
+    throw new HubError("INVALID_INPUT", "'job_id' is required");
+  }
+  const target = await getJobRowOrThrow(db, input.job_id);
+  const toMember = parseOptionalString(input.to_member, "to_member");
+  const toRole = parseOptionalString(input.to_role, "to_role");
+
+  return submitTask(db, actor, {
+    ...input,
+    type: input.type ?? "delivery",
+    reply_to: target.id,
+    to_member: toMember === null && toRole === null ? target.from_member : toMember,
+    to_role: toRole,
+    project: input.project ?? target.project,
+    milestone: input.milestone ?? target.milestone,
+  });
+}
+
+export async function listTasks(
+  db: D1Database,
+  input: Record<string, unknown>,
+): Promise<JobView[]> {
+  const whereClauses: string[] = [];
+  const binds: unknown[] = [];
+
+  if (input.status !== undefined && input.status !== null) {
+    const status: JobStatus = parseEnum(input.status, JOB_STATUSES, "queued", "status");
+    whereClauses.push("status = ?");
+    binds.push(status);
+  }
+  if (input.type !== undefined && input.type !== null) {
+    const type: JobType = parseEnum(input.type, JOB_TYPES, "task", "type");
+    whereClauses.push("type = ?");
+    binds.push(type);
+  }
+
+  const stringFilters = ["project", "milestone", "from_member", "to_member", "to_role"] as const;
+  for (const field of stringFilters) {
+    const val = parseOptionalString(input[field], field);
+    if (val !== null) {
+      whereClauses.push(`${field} = ?`);
+      binds.push(val);
+    }
+  }
+
+  let limit = 10;
+  if (input.limit !== undefined && input.limit !== null) {
+    if (typeof input.limit !== "number" || !Number.isInteger(input.limit) || input.limit < 1) {
+      throw new HubError("INVALID_INPUT", "'limit' must be an integer between 1 and 50");
+    }
+    limit = Math.min(input.limit, 50);
+  }
+
+  const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(" AND ")}` : "";
+  const sql = `SELECT * FROM jobs ${whereSql} ORDER BY created_at DESC, rowid DESC LIMIT ?`;
+  binds.push(limit);
+
+  const res = await db
+    .prepare(sql)
+    .bind(...binds)
+    .all<JobRow>();
+
+  return (res.results ?? []).map((row) => formatJobRow(row));
+}
+
+export async function getTaskResult(
+  db: D1Database,
+  input: Record<string, unknown>,
+): Promise<JobView> {
+  if (!isNonEmptyString(input.job_id)) {
+    throw new HubError("INVALID_INPUT", "'job_id' is required");
+  }
+  const row = await getJobRowOrThrow(db, input.job_id);
+  const etaHistory = await getEtaHistory(db, row.id);
+  return formatJobRow(row, etaHistory);
+}
+
+export async function acknowledgeTask(
+  db: D1Database,
+  actor: Member,
+  input: Record<string, unknown>,
+): Promise<JobView> {
+  if (!isNonEmptyString(input.job_id)) {
+    throw new HubError("INVALID_INPUT", "'job_id' is required");
+  }
+  const job = await getJobRowOrThrow(db, input.job_id);
+  if (!isMemberAddressed(job, actor)) {
+    throw new HubError(
+      "FORBIDDEN",
+      `Job '${job.id}' is not addressed to member '${actor.id}'`,
+      403,
+    );
+  }
+
+  const now = nowIso();
+  const res = await db
+    .prepare(
+      `UPDATE jobs
+       SET status = 'acknowledged',
+           updated_at = ?
+       WHERE id = ?
+         AND status = 'queued'`,
+    )
+    .bind(now, job.id)
+    .run();
+
+  if ((res.meta.changes ?? 0) === 0) {
+    const latest = await getJobRowOrThrow(db, job.id);
+    throw new HubError(
+      "INVALID_STATE",
+      `Job '${job.id}' cannot be acknowledged in status '${latest.status}'`,
+      409,
+    );
+  }
+
+  await appendAuditEvent(db, {
+    jobId: job.id,
+    actor: actor.id,
+    action: "acknowledge",
+    payload: { previous_status: job.status },
+    at: now,
+  });
+
+  const updated = await getJobRowOrThrow(db, job.id);
+  return formatJobRow(updated);
+}
+
+export async function startTask(
+  db: D1Database,
+  env: Env,
+  actor: Member,
+  input: Record<string, unknown>,
+): Promise<JobView> {
+  if (!isNonEmptyString(input.job_id)) {
+    throw new HubError("INVALID_INPUT", "'job_id' is required");
+  }
+  const milestone = parseOptionalString(input.milestone, "milestone");
+  const job = await getJobRowOrThrow(db, input.job_id);
+
+  if (!isMemberAddressed(job, actor) && job.claimed_by !== actor.id) {
+    throw new HubError(
+      "FORBIDDEN",
+      `Job '${job.id}' is not addressed to member '${actor.id}'`,
+      403,
+    );
+  }
+
+  const now = nowIso();
+  const leaseMinutes = parseLeaseMinutes(env.LEASE_MINUTES);
+  const expiry = addMinutesIso(now, leaseMinutes);
+
+  // Atomic conditional UPDATE per design.md §5:
+  // - Claim if queued or acknowledged
+  // - Renew lease if already held by the same member
+  // - Take over if held by another member whose lease has expired
+  const res = await db
+    .prepare(
+      `UPDATE jobs
+       SET status = 'in_progress',
+           claimed_by = ?,
+           claimed_at = COALESCE(claimed_at, ?),
+           lease_expires_at = ?,
+           milestone = COALESCE(?, milestone),
+           updated_at = ?
+       WHERE id = ?
+         AND (
+           status IN ('queued', 'acknowledged')
+           OR (status = 'in_progress' AND claimed_by = ?)
+           OR (status = 'in_progress' AND lease_expires_at < ?)
+         )`,
+    )
+    .bind(actor.id, now, expiry, milestone, now, job.id, actor.id, now)
+    .run();
+
+  if ((res.meta.changes ?? 0) === 0) {
+    const current = await getJobRowOrThrow(db, job.id);
+    if (current.status === "in_progress") {
+      throw new HubError(
+        "CLAIM_CONFLICT",
+        `Job '${current.id}' is currently claimed by '${current.claimed_by}' until ${current.lease_expires_at}`,
+        409,
+        {
+          job_id: current.id,
+          claimed_by: current.claimed_by,
+          lease_expires_at: current.lease_expires_at,
+        },
+      );
+    }
+    throw new HubError(
+      "INVALID_STATE",
+      `Job '${current.id}' cannot be started in status '${current.status}'`,
+      409,
+    );
+  }
+
+  let action = "start";
+  if (job.status === "in_progress" && job.claimed_by === actor.id) {
+    action = "renew_lease";
+  } else if (job.status === "in_progress" && job.claimed_by !== actor.id) {
+    action = "takeover";
+  }
+
+  await appendAuditEvent(db, {
+    jobId: job.id,
+    actor: actor.id,
+    action,
+    payload: {
+      claimed_by: actor.id,
+      lease_expires_at: expiry,
+      previous_status: job.status,
+      previous_claimed_by: job.claimed_by,
+      milestone,
+    },
+    at: now,
+  });
+
+  const updated = await getJobRowOrThrow(db, job.id);
+  return formatJobRow(updated);
+}
+
+export async function updateTaskProgress(
+  db: D1Database,
+  env: Env,
+  actor: Member,
+  input: Record<string, unknown>,
+): Promise<JobView> {
+  if (!isNonEmptyString(input.job_id)) {
+    throw new HubError("INVALID_INPUT", "'job_id' is required");
+  }
+  const job = await getJobRowOrThrow(db, input.job_id);
+
+  if (!isMemberAddressed(job, actor) && job.claimed_by !== actor.id) {
+    throw new HubError(
+      "FORBIDDEN",
+      `Job '${job.id}' is not addressed to member '${actor.id}'`,
+      403,
+    );
+  }
+
+  if (job.status === "done" || job.status === "failed") {
+    throw new HubError(
+      "INVALID_STATE",
+      `Job '${job.id}' cannot be updated in terminal status '${job.status}'`,
+      409,
+    );
+  }
+
+  const blockReason = parseOptionalString(input.block_reason, "block_reason");
+  const blockWaitingOn = parseOptionalString(input.block_waiting_on, "block_waiting_on");
+  const unblock = input.unblock === true;
+  const newEta = parseOptionalString(input.eta, "eta");
+  const etaReason = parseOptionalString(input.eta_reason, "eta_reason");
+  const milestone = parseOptionalString(input.milestone, "milestone");
+
+  if (blockReason !== null && unblock) {
+    throw new HubError("INVALID_INPUT", "Cannot set both 'block_reason' and 'unblock'");
+  }
+  if (blockReason !== null && blockWaitingOn === null) {
+    throw new HubError("INVALID_INPUT", "'block_waiting_on' is required when setting 'block_reason'");
+  }
+  if (blockWaitingOn !== null && blockReason === null) {
+    throw new HubError("INVALID_INPUT", "'block_reason' is required when setting 'block_waiting_on'");
+  }
+
+  let currentStep = job.current_step;
+  if (input.current_step !== undefined && input.current_step !== null) {
+    if (
+      typeof input.current_step !== "number" ||
+      !Number.isInteger(input.current_step) ||
+      input.current_step < 0
+    ) {
+      throw new HubError("INVALID_INPUT", "'current_step' must be a non-negative integer");
+    }
+    currentStep = input.current_step;
+  }
+
+  const etaChanged = newEta !== null && job.eta !== null && newEta !== job.eta;
+  if (etaChanged && etaReason === null) {
+    throw new HubError("INVALID_INPUT", "'eta_reason' is required when changing an existing ETA");
+  }
+
+  const now = nowIso();
+  const leaseMinutes = parseLeaseMinutes(env.LEASE_MINUTES);
+  const renewedExpiry = addMinutesIso(now, leaseMinutes);
+
+  let nextStatus: JobStatus = job.status;
+  let nextBlockReason = job.block_reason;
+  let nextBlockWaitingOn = job.block_waiting_on;
+  let nextClaimedBy = job.claimed_by;
+  let nextClaimedAt = job.claimed_at;
+  let nextLeaseExpiresAt = job.lease_expires_at;
+  let action = "progress";
+
+  if (blockReason !== null) {
+    nextStatus = "blocked";
+    nextBlockReason = blockReason;
+    nextBlockWaitingOn = blockWaitingOn;
+    action = "block";
+  } else if (unblock) {
+    if (job.status !== "blocked") {
+      throw new HubError(
+        "INVALID_STATE",
+        `Job '${job.id}' is not blocked (current status: '${job.status}')`,
+        409,
+      );
+    }
+    nextStatus = "in_progress";
+    nextBlockReason = null;
+    nextBlockWaitingOn = null;
+    nextClaimedBy = actor.id;
+    nextClaimedAt = job.claimed_at ?? now;
+    nextLeaseExpiresAt = renewedExpiry;
+    action = "unblock";
+  } else if (job.status === "in_progress" && job.claimed_by === actor.id) {
+    // Holder renews lease on every update_task_progress call per design.md §5
+    nextLeaseExpiresAt = renewedExpiry;
+  }
+
+  if (etaChanged && job.eta !== null && etaReason !== null) {
+    await appendEtaHistory(db, {
+      jobId: job.id,
+      oldEta: job.eta,
+      reason: etaReason,
+      changedAt: now,
+      changedBy: actor.id,
+    });
+  }
+
+  await db
+    .prepare(
+      `UPDATE jobs
+       SET status = ?,
+           current_step = ?,
+           eta = COALESCE(?, eta),
+           milestone = COALESCE(?, milestone),
+           block_reason = ?,
+           block_waiting_on = ?,
+           claimed_by = ?,
+           claimed_at = ?,
+           lease_expires_at = ?,
+           updated_at = ?
+       WHERE id = ?`,
+    )
+    .bind(
+      nextStatus,
+      currentStep,
+      newEta,
+      milestone,
+      nextBlockReason,
+      nextBlockWaitingOn,
+      nextClaimedBy,
+      nextClaimedAt,
+      nextLeaseExpiresAt,
+      now,
+      job.id,
+    )
+    .run();
+
+  await appendAuditEvent(db, {
+    jobId: job.id,
+    actor: actor.id,
+    action,
+    payload: {
+      status: nextStatus,
+      current_step: currentStep,
+      eta: newEta ?? job.eta,
+      eta_reason: etaReason,
+      block_reason: blockReason,
+      block_waiting_on: blockWaitingOn,
+      milestone,
+      lease_expires_at: nextLeaseExpiresAt,
+    },
+    at: now,
+  });
+
+  const updated = await getJobRowOrThrow(db, job.id);
+  const etaHistory = await getEtaHistory(db, job.id);
+  return formatJobRow(updated, etaHistory);
+}
+
+export async function closeTask(
+  db: D1Database,
+  actor: Member,
+  input: Record<string, unknown>,
+): Promise<JobView> {
+  if (!isNonEmptyString(input.job_id)) {
+    throw new HubError("INVALID_INPUT", "'job_id' is required");
+  }
+  const note = parseOptionalString(input.note, "note");
+  const job = await getJobRowOrThrow(db, input.job_id);
+
+  if (!isMemberAddressed(job, actor) && job.claimed_by !== actor.id) {
+    throw new HubError(
+      "FORBIDDEN",
+      `Job '${job.id}' is not addressed to member '${actor.id}'`,
+      403,
+    );
+  }
+
+  const now = nowIso();
+  const res = await db
+    .prepare(
+      `UPDATE jobs
+       SET status = 'done',
+           closed_at = ?,
+           closed_by = ?,
+           close_note = ?,
+           updated_at = ?
+       WHERE id = ?
+         AND status NOT IN ('done', 'failed')`,
+    )
+    .bind(now, actor.id, note, now, job.id)
+    .run();
+
+  if ((res.meta.changes ?? 0) === 0) {
+    const latest = await getJobRowOrThrow(db, job.id);
+    throw new HubError(
+      "INVALID_STATE",
+      `Job '${job.id}' is already closed in status '${latest.status}'`,
+      409,
+    );
+  }
+
+  await appendAuditEvent(db, {
+    jobId: job.id,
+    actor: actor.id,
+    action: "close",
+    payload: {
+      previous_status: job.status,
+      close_note: note,
+    },
+    at: now,
+  });
+
+  const updated = await getJobRowOrThrow(db, job.id);
+  return formatJobRow(updated);
+}

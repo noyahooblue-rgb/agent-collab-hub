@@ -1,0 +1,18 @@
+name = "agent-collab-hub"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+# Template configuration: replace placeholder IDs before deploying to Cloudflare.
+# Never commit real database IDs, domains, or tokens to the repository.
+
+[[d1_databases]]
+binding = "DB"
+database_name = "agent-collab-hub-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+LEASE_MINUTES = "30"
+PATROL_QUEUE_HELD_MINUTES = "30"
+TIMEZONE = "UTC"
+BOARD_PUBLIC = "false"

@@ -1,0 +1,21 @@
+{
+  "name": "agent-collab-hub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cloudflare Worker + D1 multi-agent collaboration hub (MCP + task queue + progress board)",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "typecheck": "tsc --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply agent-collab-hub-db --local",
+    "test:unit": "vitest run test/unit",
+    "test:integration": "vitest run test/integration",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261127.1",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.1",
+    "wrangler": "^4.10.0"
+  }
+}

@@ -1,0 +1,50 @@
+export interface AuditEventInput {
+  jobId: string | null;
+  actor: string;
+  action: string;
+  payload?: Record<string, unknown>;
+  at: string;
+}
+
+// Fields that must never be stored in audit_events.payload per design.md §3
+const REDACTED_AUDIT_KEYS = new Set(["details", "result_text", "token", "raw_token"]);
+
+function sanitizeAuditPayload(payload?: Record<string, unknown>): string {
+  if (!payload) return "{}";
+  const clean: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(payload)) {
+    if (REDACTED_AUDIT_KEYS.has(key)) continue;
+    if (value !== undefined) {
+      clean[key] = value;
+    }
+  }
+  return JSON.stringify(clean);
+}
+
+export async function appendAuditEvent(db: D1Database, event: AuditEventInput): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO audit_events (job_id, actor, action, payload, at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .bind(event.jobId, event.actor, event.action, sanitizeAuditPayload(event.payload), event.at)
+    .run();
+}
+
+export interface EtaHistoryInput {
+  jobId: string;
+  oldEta: string;
+  reason: string;
+  changedAt: string;
+  changedBy: string;
+}
+
+export async function appendEtaHistory(db: D1Database, entry: EtaHistoryInput): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO eta_history (job_id, eta, reason, changed_at, changed_by)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .bind(entry.jobId, entry.oldEta, entry.reason, entry.changedAt, entry.changedBy)
+    .run();
+}
