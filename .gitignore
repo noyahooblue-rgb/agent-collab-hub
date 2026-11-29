@@ -1,0 +1,15 @@
+# 本地配置与密钥，绝不进仓库
+.dev.vars
+.wrangler/
+*.local
+mcp_config*.json
+.agents/
+
+# 依赖与构建产物
+node_modules/
+dist/
+
+# 编辑器与系统
+.DS_Store
+.idea/
+.vscode/
