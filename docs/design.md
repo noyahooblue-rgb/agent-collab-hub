@@ -69,7 +69,7 @@ id、job_id、actor（成员 id 或 admin）、action（submit/acknowledge/start
 
 ### members（名册）
 
-id、display_name、roles（JSON 数组）、projects（JSON 数组）、can_do、cannot_do、wake_method、status（active/trial/disabled）、created_at、updated_at。名册全走配置/管理接口维护，不写死在代码里（config, not code）。
+id、display_name、roles（JSON 数组）、projects（JSON 数组）、can_do、cannot_do、wake_method、status（active/trial/paused/disabled；paused = 暂停、可恢复，与 disabled = 停用区分）、created_at、updated_at。名册全走配置/管理接口维护，不写死在代码里（config, not code）。
 
 ### tokens（令牌注册表）
 
