@@ -332,23 +332,223 @@ describe("agent-collab-hub slice 1 (wrangler dev + D1)", () => {
     expect(loser.payload?.error).toBe("CLAIM_CONFLICT");
     expect(String(loser.payload?.message)).toContain(winnerId);
 
-    // Winner can renew their own lease by calling start_task again
+    // Winner can renew their own lease by calling start_task again (claimed_at preserved)
     const winnerToken = winnerId === "azhan" ? TOKENS.azhan : TOKENS.xiaoman;
     const loserToken = winnerId === "azhan" ? TOKENS.xiaoman : TOKENS.azhan;
     const loserId = winnerId === "azhan" ? "xiaoman" : "azhan";
+    const originalClaimedAt = String(winner.payload?.claimed_at);
 
+    await new Promise((r) => setTimeout(r, 20));
     const renewed = await callTool("start_task", { job_id: jobId }, winnerToken);
     expect(renewed.isError).toBe(false);
     expect(renewed.payload?.claimed_by).toBe(winnerId);
+    expect(renewed.payload?.claimed_at).toBe(originalClaimedAt);
 
-    // Expire the lease in D1 and verify the other member can take over
+    // Expire the lease in D1 and verify the other member can take over and refresh claimed_at (Fix A)
     d1Exec(`UPDATE jobs SET lease_expires_at = '2020-01-01T00:00:00.000Z' WHERE id = '${jobId}';`);
+    await new Promise((r) => setTimeout(r, 20));
 
     const takeover = await callTool("start_task", { job_id: jobId }, loserToken);
     expect(takeover.isError).toBe(false);
     expect(takeover.payload?.claimed_by).toBe(loserId);
     expect(takeover.payload?.status).toBe("in_progress");
+    expect(takeover.payload?.claimed_at).not.toBe(originalClaimedAt);
+    expect(Date.parse(String(takeover.payload?.claimed_at))).toBeGreaterThan(
+      Date.parse(originalClaimedAt),
+    );
     expect(Date.parse(String(takeover.payload?.lease_expires_at))).toBeGreaterThan(Date.now());
+
+    // Orphaned in_progress row with NULL claimed_by/lease_expires_at can also be taken over
+    d1Exec(`UPDATE jobs SET claimed_by = NULL, lease_expires_at = NULL WHERE id = '${jobId}';`);
+    const orphanTakeover = await callTool("start_task", { job_id: jobId }, winnerToken);
+    expect(orphanTakeover.isError).toBe(false);
+    expect(orphanTakeover.payload?.claimed_by).toBe(winnerId);
+  });
+
+  it("enforces active lease holder on progress/block/unblock/close/reply and enforces reply close permission (Fixes B & C)", async () => {
+    // Role-addressed task: both azhan and xiaoman are recipients ('developer'), zhixia is NOT
+    const submitted = await callTool(
+      "submit_task",
+      {
+        title: "租约持有人与回复关单权限测试",
+        details: "验证租约期内只有持有人能修改或关闭，且无权限者回复不关原单",
+        project: "星图",
+        to_role: "developer",
+        type: "task",
+        steps: ["步骤一", "步骤二"],
+        eta: "2026-01-03T10:00:00.000Z",
+      },
+      TOKENS.zhixia,
+    );
+    expect(submitted.isError).toBe(false);
+    const jobId = String(submitted.payload?.job_id);
+
+    // Non-recipient cannot acknowledge or start (403 FORBIDDEN)
+    const nonRecipientAck = await callTool("acknowledge_task", { job_id: jobId }, TOKENS.zhixia);
+    expect(nonRecipientAck.isError).toBe(true);
+    expect(nonRecipientAck.payload?.error).toBe("FORBIDDEN");
+
+    const nonRecipientStart = await callTool("start_task", { job_id: jobId }, TOKENS.zhixia);
+    expect(nonRecipientStart.isError).toBe(true);
+    expect(nonRecipientStart.payload?.error).toBe("FORBIDDEN");
+
+    // In queued state (unclaimed), a recipient may still fill milestone
+    const milestoneInQueued = await callTool(
+      "update_task_progress",
+      { job_id: jobId, milestone: "1.1" },
+      TOKENS.xiaoman,
+    );
+    expect(milestoneInQueued.isError).toBe(false);
+    expect(milestoneInQueued.payload?.milestone).toBe("1.1");
+
+    // azhan claims the task -> active lease
+    const claimed = await callTool("start_task", { job_id: jobId }, TOKENS.azhan);
+    expect(claimed.isError).toBe(false);
+    const azhanClaimedAt = String(claimed.payload?.claimed_at);
+
+    // Fix B (in_progress): non-holder xiaoman is rejected with CLAIM_CONFLICT for progress/eta/milestone/block/close/reply
+    const nonHolderStep = await callTool(
+      "update_task_progress",
+      { job_id: jobId, current_step: 1 },
+      TOKENS.xiaoman,
+    );
+    expect(nonHolderStep.isError).toBe(true);
+    expect(nonHolderStep.payload?.error).toBe("CLAIM_CONFLICT");
+    expect(String(nonHolderStep.payload?.message)).toContain("azhan");
+
+    const nonHolderEta = await callTool(
+      "update_task_progress",
+      { job_id: jobId, eta: "2026-01-03T12:00:00.000Z", eta_reason: "非持有人尝试改 ETA" },
+      TOKENS.xiaoman,
+    );
+    expect(nonHolderEta.isError).toBe(true);
+    expect(nonHolderEta.payload?.error).toBe("CLAIM_CONFLICT");
+
+    const nonHolderMilestone = await callTool(
+      "update_task_progress",
+      { job_id: jobId, milestone: "1.2" },
+      TOKENS.xiaoman,
+    );
+    expect(nonHolderMilestone.isError).toBe(true);
+    expect(nonHolderMilestone.payload?.error).toBe("CLAIM_CONFLICT");
+
+    const nonHolderBlock = await callTool(
+      "update_task_progress",
+      { job_id: jobId, block_reason: "非持有人尝试挂起", block_waiting_on: "zhixia" },
+      TOKENS.xiaoman,
+    );
+    expect(nonHolderBlock.isError).toBe(true);
+    expect(nonHolderBlock.payload?.error).toBe("CLAIM_CONFLICT");
+
+    const nonHolderClose = await callTool(
+      "close_task",
+      { job_id: jobId, note: "非持有人尝试关闭" },
+      TOKENS.xiaoman,
+    );
+    expect(nonHolderClose.isError).toBe(true);
+    expect(nonHolderClose.payload?.error).toBe("CLAIM_CONFLICT");
+
+    const nonHolderReply = await callTool(
+      "reply_task",
+      { job_id: jobId, title: "非持有人尝试回复关单", details: "应被租约规则拒绝" },
+      TOKENS.xiaoman,
+    );
+    expect(nonHolderReply.isError).toBe(true);
+    expect(nonHolderReply.payload?.error).toBe("CLAIM_CONFLICT");
+
+    const nonHolderSubmitReply = await callTool(
+      "submit_task",
+      {
+        title: "非持有人带 reply_to 提交",
+        details: "应被租约规则拒绝",
+        type: "notice",
+        reply_to: jobId,
+      },
+      TOKENS.xiaoman,
+    );
+    expect(nonHolderSubmitReply.isError).toBe(true);
+    expect(nonHolderSubmitReply.payload?.error).toBe("CLAIM_CONFLICT");
+
+    // Holder azhan blocks the task -> status=blocked while lease is still active
+    const holderBlock = await callTool(
+      "update_task_progress",
+      { job_id: jobId, block_reason: "等待外部接口确认", block_waiting_on: "zhixia" },
+      TOKENS.azhan,
+    );
+    expect(holderBlock.isError).toBe(false);
+    expect(holderBlock.payload?.status).toBe("blocked");
+
+    // start_task on a blocked task fails with INVALID_STATE
+    const startBlocked = await callTool("start_task", { job_id: jobId }, TOKENS.azhan);
+    expect(startBlocked.isError).toBe(true);
+    expect(startBlocked.payload?.error).toBe("INVALID_STATE");
+
+    // Fix B (blocked): non-holder xiaoman cannot unblock, close, or reply-close during active lease
+    const nonHolderUnblock = await callTool(
+      "update_task_progress",
+      { job_id: jobId, unblock: true },
+      TOKENS.xiaoman,
+    );
+    expect(nonHolderUnblock.isError).toBe(true);
+    expect(nonHolderUnblock.payload?.error).toBe("CLAIM_CONFLICT");
+
+    const nonHolderCloseBlocked = await callTool(
+      "close_task",
+      { job_id: jobId, note: "挂起中非持有人尝试关闭" },
+      TOKENS.xiaoman,
+    );
+    expect(nonHolderCloseBlocked.isError).toBe(true);
+    expect(nonHolderCloseBlocked.payload?.error).toBe("CLAIM_CONFLICT");
+
+    // Holder azhan unblocks -> claimed_by and claimed_at unchanged, lease renewed
+    const holderUnblock = await callTool(
+      "update_task_progress",
+      { job_id: jobId, unblock: true },
+      TOKENS.azhan,
+    );
+    expect(holderUnblock.isError).toBe(false);
+    expect(holderUnblock.payload?.status).toBe("in_progress");
+    expect(holderUnblock.payload?.claimed_by).toBe("azhan");
+    expect(holderUnblock.payload?.claimed_at).toBe(azhanClaimedAt);
+
+    // Fix C: unauthorized member (zhixia is neither recipient nor holder) replies -> reply created, parent NOT closed, audit records reason=reply_without_close_permission
+    const unauthReply = await callTool(
+      "reply_task",
+      {
+        job_id: jobId,
+        title: "旁观成员补充说明",
+        details: "无关闭权限，仅附加回复，不应关闭原单",
+      },
+      TOKENS.zhixia,
+    );
+    expect(unauthReply.isError).toBe(false);
+    expect(unauthReply.payload?.reply_to).toBe(jobId);
+
+    const parentAfterUnauthReply = await callTool("get_task_result", { job_id: jobId }, TOKENS.azhan);
+    expect(parentAfterUnauthReply.payload?.status).toBe("in_progress");
+    expect(parentAfterUnauthReply.payload?.closed_via).toBeNull();
+
+    const skipAuditRaw = d1Exec(
+      `SELECT action, payload FROM audit_events WHERE job_id = '${jobId}' AND action = 'reply_close_skipped';`,
+    );
+    const skipAuditRows =
+      (JSON.parse(skipAuditRaw) as Array<{ results: Array<{ action: string; payload: string }> }>)[0]
+        ?.results ?? [];
+    expect(skipAuditRows.length).toBe(1);
+    expect(JSON.parse(skipAuditRows[0]!.payload)).toMatchObject({
+      reason: "reply_without_close_permission",
+    });
+
+    // Holder azhan can reply and auto-close the task
+    const holderReply = await callTool(
+      "reply_task",
+      { job_id: jobId, title: "持有人正式交付", details: "持有人回复应自动关闭原单" },
+      TOKENS.azhan,
+    );
+    expect(holderReply.isError).toBe(false);
+    const parentAfterHolderReply = await callTool("get_task_result", { job_id: jobId }, TOKENS.azhan);
+    expect(parentAfterHolderReply.payload?.status).toBe("done");
+    expect(parentAfterHolderReply.payload?.closed_by).toBe("azhan");
   });
 
   it("tracks acknowledge, progress, ETA history, block/unblock, reply auto-close, and close", async () => {

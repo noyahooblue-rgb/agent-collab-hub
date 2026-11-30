@@ -92,8 +92,9 @@ hash（SHA-256 十六进制，唯一）、member_id、label、disabled、created
 成员接活后要能自己把单推进到「处理中」，且同一条单同一时间只能被一个成员领取，租约过期可接管（做法参考开源项目 DL4P1N/agent-board 的原子领取与 agnt-hub 的回执原语）：
 
 - `start_task(job_id)`：收件人校验同其他成员工具。通过后用一条条件 UPDATE 原子领取：
-  `UPDATE jobs SET status='in_progress', claimed_by=:me, claimed_at=COALESCE(claimed_at, :now), lease_expires_at=:expiry WHERE id=:id AND (status IN ('queued','acknowledged') OR (status='in_progress' AND lease_expires_at < :now))`；影响行数为 0 → 领取失败，返回当前持有者与租约到期时间（输家收到写明持有者的拒绝）。
+  `UPDATE jobs SET status='in_progress', claimed_by=:me, claimed_at=CASE WHEN status='in_progress' AND claimed_by=:me THEN COALESCE(claimed_at, :now) ELSE :now END, lease_expires_at=:expiry WHERE id=:id AND (status IN ('queued','acknowledged') OR (status='in_progress' AND (claimed_by=:me OR claimed_by IS NULL OR lease_expires_at IS NULL OR lease_expires_at < :now)))`；影响行数为 0 → 领取失败，返回当前持有者与租约到期时间（输家收到写明持有者的拒绝）。新领或接管时刷新 `claimed_at`，仅持有人本人续租时保留原 `claimed_at`。
 - 租约默认 30 分钟（环境变量 `LEASE_MINUTES`）。持有者每次 update_task_progress 或再次 start_task 续租；过期不自动改状态，由巡检扫描标出并可被他人 start_task 接管（接管写 audit_events）。
+- 租约内只有持有人能写：当 `status` 为 `in_progress` 或 `blocked`、`claimed_by` 非空且 `lease_expires_at` 晚于当前时间时，`update_task_progress`（改进度/ETA/milestone、block、unblock）、`close_task` 以及带 `reply_to` 的自动关闭原单均要求操作人等于 `claimed_by`，否则返回 `409 CLAIM_CONFLICT`（报出持有人与租约到期时间）；非持有人须等租约过期后先 `start_task` 接管再操作。`unblock` 不更改 `claimed_by`，持有人解除挂起时仅续租。回复自动关闭原单还需校验回复人为原单收件人或持有人，无权限者回复照常创建但不关闭原单，并在审计中记 `reason=reply_without_close_permission`。
 - 管理侧 claim 与 start_task 共用同一套字段与条件，不留两条领取路径。
 - 白板从 claimed_by/lease 显示「谁在做、是否失联」；这是其他成员接入队列的前提。
 

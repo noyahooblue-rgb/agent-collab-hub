@@ -1,4 +1,4 @@
-import { appendAuditEvent, appendEtaHistory } from "./audit.ts";
+import { buildAuditEventStatement, buildEtaHistoryStatement } from "./audit.ts";
 import {
   HubError,
   JOB_PRIORITIES,
@@ -57,6 +57,38 @@ function parseEnum<T extends string>(
     );
   }
   return value as T;
+}
+
+function isActiveLease(
+  job: Pick<JobRow, "status" | "claimed_by" | "lease_expires_at">,
+  now: string,
+): boolean {
+  return (
+    (job.status === "in_progress" || job.status === "blocked") &&
+    job.claimed_by !== null &&
+    job.claimed_by !== "" &&
+    job.lease_expires_at !== null &&
+    job.lease_expires_at > now
+  );
+}
+
+function assertLeaseHolder(
+  job: Pick<JobRow, "id" | "status" | "claimed_by" | "lease_expires_at">,
+  actor: Member,
+  now: string,
+): void {
+  if (isActiveLease(job, now) && job.claimed_by !== actor.id) {
+    throw new HubError(
+      "CLAIM_CONFLICT",
+      `Job '${job.id}' is currently claimed by '${job.claimed_by}' until ${job.lease_expires_at}`,
+      409,
+      {
+        job_id: job.id,
+        claimed_by: job.claimed_by,
+        lease_expires_at: job.lease_expires_at,
+      },
+    );
+  }
 }
 
 export function formatJobRow(row: JobRow, etaHistory?: EtaHistoryEntry[]): JobView {
@@ -176,90 +208,128 @@ export async function submitTask(
     currentStep = input.current_step;
   }
 
+  const now = nowIso();
   let parentJob: JobRow | null = null;
+  let parentOpen = false;
+  let canCloseParent = false;
+
   if (replyTo !== null) {
     parentJob = await getJobRowOrThrow(db, replyTo);
     if (project === null) project = parentJob.project;
     if (milestone === null) milestone = parentJob.milestone;
+    parentOpen = parentJob.status !== "done" && parentJob.status !== "failed";
+    if (parentOpen) {
+      canCloseParent = isMemberAddressed(parentJob, actor) || parentJob.claimed_by === actor.id;
+      if (canCloseParent) {
+        // Active lease holder check: non-holders cannot auto-close via reply while lease is active
+        assertLeaseHolder(parentJob, actor, now);
+      }
+    }
   }
 
-  const now = nowIso();
   const jobId = generateJobId();
 
   // from_member is always stamped by the server from the authenticated token
-  await db
-    .prepare(
-      `INSERT INTO jobs (
-        id, title, details, links, status, project, milestone,
-        from_member, to_member, to_role, type, reply_to, priority,
-        steps, current_step, eta, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      jobId,
-      title,
-      details,
-      JSON.stringify(links),
-      project,
-      milestone,
-      actor.id,
-      toMember,
-      toRole,
-      type,
-      replyTo,
-      priority,
-      stepsJson,
-      currentStep,
-      eta,
-      now,
-      now,
-    )
-    .run();
-
-  await appendAuditEvent(db, {
-    jobId,
-    actor: actor.id,
-    action: "submit",
-    payload: {
-      type,
-      priority,
-      project,
-      milestone,
-      to_member: toMember,
-      to_role: toRole,
-      reply_to: replyTo,
-    },
-    at: now,
-  });
-
-  if (parentJob !== null) {
-    const closeRes = await db
+  const statements: D1PreparedStatement[] = [
+    db
       .prepare(
-        `UPDATE jobs
-         SET status = 'done',
-             closed_at = ?,
-             closed_by = ?,
-             closed_via = ?,
-             updated_at = ?
-         WHERE id = ?
-           AND status NOT IN ('done', 'failed')`,
+        `INSERT INTO jobs (
+          id, title, details, links, status, project, milestone,
+          from_member, to_member, to_role, type, reply_to, priority,
+          steps, current_step, eta, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(now, actor.id, jobId, now, parentJob.id)
-      .run();
+      .bind(
+        jobId,
+        title,
+        details,
+        JSON.stringify(links),
+        project,
+        milestone,
+        actor.id,
+        toMember,
+        toRole,
+        type,
+        replyTo,
+        priority,
+        stepsJson,
+        currentStep,
+        eta,
+        now,
+        now,
+      ),
+    buildAuditEventStatement(db, {
+      jobId,
+      actor: actor.id,
+      action: "submit",
+      payload: {
+        type,
+        priority,
+        project,
+        milestone,
+        to_member: toMember,
+        to_role: toRole,
+        reply_to: replyTo,
+      },
+      at: now,
+    }),
+  ];
 
-    if ((closeRes.meta.changes ?? 0) > 0) {
-      await appendAuditEvent(db, {
-        jobId: parentJob.id,
-        actor: actor.id,
-        action: "close",
-        payload: {
-          closed_via: jobId,
-          reason: "auto_close_on_reply",
-        },
-        at: now,
-      });
+  if (parentJob !== null && parentOpen) {
+    if (canCloseParent) {
+      statements.push(
+        db
+          .prepare(
+            `UPDATE jobs
+             SET status = 'done',
+                 closed_at = ?,
+                 closed_by = ?,
+                 closed_via = ?,
+                 updated_at = ?
+             WHERE id = ?
+               AND status NOT IN ('done', 'failed')
+               AND NOT (
+                 status IN ('in_progress', 'blocked')
+                 AND claimed_by IS NOT NULL
+                 AND claimed_by != ''
+                 AND claimed_by != ?
+                 AND lease_expires_at IS NOT NULL
+                 AND lease_expires_at > ?
+               )`,
+          )
+          .bind(now, actor.id, jobId, now, parentJob.id, actor.id, now),
+        buildAuditEventStatement(
+          db,
+          {
+            jobId: parentJob.id,
+            actor: actor.id,
+            action: "close",
+            payload: {
+              closed_via: jobId,
+              reason: "auto_close_on_reply",
+            },
+            at: now,
+          },
+          true,
+        ),
+      );
+    } else {
+      statements.push(
+        buildAuditEventStatement(db, {
+          jobId: parentJob.id,
+          actor: actor.id,
+          action: "reply_close_skipped",
+          payload: {
+            reply_job_id: jobId,
+            reason: "reply_without_close_permission",
+          },
+          at: now,
+        }),
+      );
     }
   }
+
+  await db.batch(statements);
 
   const created = await getJobRowOrThrow(db, jobId);
   return formatJobRow(created);
@@ -365,18 +435,30 @@ export async function acknowledgeTask(
   }
 
   const now = nowIso();
-  const res = await db
-    .prepare(
-      `UPDATE jobs
-       SET status = 'acknowledged',
-           updated_at = ?
-       WHERE id = ?
-         AND status = 'queued'`,
-    )
-    .bind(now, job.id)
-    .run();
+  const [updateRes] = await db.batch([
+    db
+      .prepare(
+        `UPDATE jobs
+         SET status = 'acknowledged',
+             updated_at = ?
+         WHERE id = ?
+           AND status = 'queued'`,
+      )
+      .bind(now, job.id),
+    buildAuditEventStatement(
+      db,
+      {
+        jobId: job.id,
+        actor: actor.id,
+        action: "acknowledge",
+        payload: { previous_status: job.status },
+        at: now,
+      },
+      true,
+    ),
+  ]);
 
-  if ((res.meta.changes ?? 0) === 0) {
+  if ((updateRes?.meta.changes ?? 0) === 0) {
     const latest = await getJobRowOrThrow(db, job.id);
     throw new HubError(
       "INVALID_STATE",
@@ -384,14 +466,6 @@ export async function acknowledgeTask(
       409,
     );
   }
-
-  await appendAuditEvent(db, {
-    jobId: job.id,
-    actor: actor.id,
-    action: "acknowledge",
-    payload: { previous_status: job.status },
-    at: now,
-  });
 
   const updated = await getJobRowOrThrow(db, job.id);
   return formatJobRow(updated);
@@ -421,30 +495,58 @@ export async function startTask(
   const leaseMinutes = parseLeaseMinutes(env.LEASE_MINUTES);
   const expiry = addMinutesIso(now, leaseMinutes);
 
+  let action = "start";
+  if (job.status === "in_progress" && job.claimed_by === actor.id) {
+    action = "renew_lease";
+  } else if (job.status === "in_progress" && job.claimed_by !== actor.id) {
+    action = "takeover";
+  }
+
   // Atomic conditional UPDATE per design.md §5:
   // - Claim if queued or acknowledged
-  // - Renew lease if already held by the same member
-  // - Take over if held by another member whose lease has expired
-  const res = await db
-    .prepare(
-      `UPDATE jobs
-       SET status = 'in_progress',
-           claimed_by = ?,
-           claimed_at = COALESCE(claimed_at, ?),
-           lease_expires_at = ?,
-           milestone = COALESCE(?, milestone),
-           updated_at = ?
-       WHERE id = ?
-         AND (
-           status IN ('queued', 'acknowledged')
-           OR (status = 'in_progress' AND claimed_by = ?)
-           OR (status = 'in_progress' AND lease_expires_at < ?)
-         )`,
-    )
-    .bind(actor.id, now, expiry, milestone, now, job.id, actor.id, now)
-    .run();
+  // - Renew lease if already held by the same member (preserve claimed_at)
+  // - Take over if held by another member whose lease has expired, or if claimed_by/lease_expires_at is NULL (refresh claimed_at)
+  const [updateRes] = await db.batch([
+    db
+      .prepare(
+        `UPDATE jobs
+         SET status = 'in_progress',
+             claimed_by = ?,
+             claimed_at = CASE
+               WHEN status = 'in_progress' AND claimed_by = ? THEN COALESCE(claimed_at, ?)
+               ELSE ?
+             END,
+             lease_expires_at = ?,
+             milestone = COALESCE(?, milestone),
+             updated_at = ?
+         WHERE id = ?
+           AND (
+             status IN ('queued', 'acknowledged')
+             OR (status = 'in_progress' AND claimed_by = ?)
+             OR (status = 'in_progress' AND (claimed_by IS NULL OR lease_expires_at IS NULL OR lease_expires_at < ?))
+           )`,
+      )
+      .bind(actor.id, actor.id, now, now, expiry, milestone, now, job.id, actor.id, now),
+    buildAuditEventStatement(
+      db,
+      {
+        jobId: job.id,
+        actor: actor.id,
+        action,
+        payload: {
+          claimed_by: actor.id,
+          lease_expires_at: expiry,
+          previous_status: job.status,
+          previous_claimed_by: job.claimed_by,
+          milestone,
+        },
+        at: now,
+      },
+      true,
+    ),
+  ]);
 
-  if ((res.meta.changes ?? 0) === 0) {
+  if ((updateRes?.meta.changes ?? 0) === 0) {
     const current = await getJobRowOrThrow(db, job.id);
     if (current.status === "in_progress") {
       throw new HubError(
@@ -464,27 +566,6 @@ export async function startTask(
       409,
     );
   }
-
-  let action = "start";
-  if (job.status === "in_progress" && job.claimed_by === actor.id) {
-    action = "renew_lease";
-  } else if (job.status === "in_progress" && job.claimed_by !== actor.id) {
-    action = "takeover";
-  }
-
-  await appendAuditEvent(db, {
-    jobId: job.id,
-    actor: actor.id,
-    action,
-    payload: {
-      claimed_by: actor.id,
-      lease_expires_at: expiry,
-      previous_status: job.status,
-      previous_claimed_by: job.claimed_by,
-      milestone,
-    },
-    at: now,
-  });
 
   const updated = await getJobRowOrThrow(db, job.id);
   return formatJobRow(updated);
@@ -516,6 +597,11 @@ export async function updateTaskProgress(
       409,
     );
   }
+
+  const now = nowIso();
+
+  // Active lease holder check: during an active lease (in_progress or blocked), only claimed_by may modify
+  assertLeaseHolder(job, actor, now);
 
   const blockReason = parseOptionalString(input.block_reason, "block_reason");
   const blockWaitingOn = parseOptionalString(input.block_waiting_on, "block_waiting_on");
@@ -551,15 +637,14 @@ export async function updateTaskProgress(
     throw new HubError("INVALID_INPUT", "'eta_reason' is required when changing an existing ETA");
   }
 
-  const now = nowIso();
   const leaseMinutes = parseLeaseMinutes(env.LEASE_MINUTES);
   const renewedExpiry = addMinutesIso(now, leaseMinutes);
 
   let nextStatus: JobStatus = job.status;
   let nextBlockReason = job.block_reason;
   let nextBlockWaitingOn = job.block_waiting_on;
-  let nextClaimedBy = job.claimed_by;
-  let nextClaimedAt = job.claimed_at;
+  const nextClaimedBy = job.claimed_by;
+  const nextClaimedAt = job.claimed_at;
   let nextLeaseExpiresAt = job.lease_expires_at;
   let action = "progress";
 
@@ -579,71 +664,110 @@ export async function updateTaskProgress(
     nextStatus = "in_progress";
     nextBlockReason = null;
     nextBlockWaitingOn = null;
-    nextClaimedBy = actor.id;
-    nextClaimedAt = job.claimed_at ?? now;
-    nextLeaseExpiresAt = renewedExpiry;
+    // Do not change claimed_by on unblock; only renew lease when holder unblocks
+    if (job.claimed_by === actor.id) {
+      nextLeaseExpiresAt = renewedExpiry;
+    }
     action = "unblock";
   } else if (job.status === "in_progress" && job.claimed_by === actor.id) {
     // Holder renews lease on every update_task_progress call per design.md §5
     nextLeaseExpiresAt = renewedExpiry;
   }
 
+  const statements: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `UPDATE jobs
+         SET status = ?,
+             current_step = ?,
+             eta = COALESCE(?, eta),
+             milestone = COALESCE(?, milestone),
+             block_reason = ?,
+             block_waiting_on = ?,
+             claimed_by = ?,
+             claimed_at = ?,
+             lease_expires_at = ?,
+             updated_at = ?
+         WHERE id = ?
+           AND status = ?
+           AND claimed_by IS ?
+           AND NOT (
+             status IN ('in_progress', 'blocked')
+             AND claimed_by IS NOT NULL
+             AND claimed_by != ''
+             AND claimed_by != ?
+             AND lease_expires_at IS NOT NULL
+             AND lease_expires_at > ?
+           )`,
+      )
+      .bind(
+        nextStatus,
+        currentStep,
+        newEta,
+        milestone,
+        nextBlockReason,
+        nextBlockWaitingOn,
+        nextClaimedBy,
+        nextClaimedAt,
+        nextLeaseExpiresAt,
+        now,
+        job.id,
+        job.status,
+        job.claimed_by,
+        actor.id,
+        now,
+      ),
+  ];
+
   if (etaChanged && job.eta !== null && etaReason !== null) {
-    await appendEtaHistory(db, {
-      jobId: job.id,
-      oldEta: job.eta,
-      reason: etaReason,
-      changedAt: now,
-      changedBy: actor.id,
-    });
+    statements.push(
+      buildEtaHistoryStatement(
+        db,
+        {
+          jobId: job.id,
+          oldEta: job.eta,
+          reason: etaReason,
+          changedAt: now,
+          changedBy: actor.id,
+        },
+        true,
+      ),
+    );
   }
 
-  await db
-    .prepare(
-      `UPDATE jobs
-       SET status = ?,
-           current_step = ?,
-           eta = COALESCE(?, eta),
-           milestone = COALESCE(?, milestone),
-           block_reason = ?,
-           block_waiting_on = ?,
-           claimed_by = ?,
-           claimed_at = ?,
-           lease_expires_at = ?,
-           updated_at = ?
-       WHERE id = ?`,
-    )
-    .bind(
-      nextStatus,
-      currentStep,
-      newEta,
-      milestone,
-      nextBlockReason,
-      nextBlockWaitingOn,
-      nextClaimedBy,
-      nextClaimedAt,
-      nextLeaseExpiresAt,
-      now,
-      job.id,
-    )
-    .run();
+  statements.push(
+    buildAuditEventStatement(
+      db,
+      {
+        jobId: job.id,
+        actor: actor.id,
+        action,
+        payload: {
+          status: nextStatus,
+          current_step: currentStep,
+          eta: newEta ?? job.eta,
+          eta_reason: etaReason,
+          block_reason: blockReason,
+          block_waiting_on: blockWaitingOn,
+          milestone,
+          lease_expires_at: nextLeaseExpiresAt,
+        },
+        at: now,
+      },
+      true,
+    ),
+  );
 
-  await appendAuditEvent(db, {
-    jobId: job.id,
-    actor: actor.id,
-    action,
-    payload: {
-      status: nextStatus,
-      current_step: currentStep,
-      eta: newEta ?? job.eta,
-      eta_reason: etaReason,
-      block_reason: blockReason,
-      block_waiting_on: blockWaitingOn,
-      milestone,
-      lease_expires_at: nextLeaseExpiresAt,
-    },
-    at: now,
-  });
+  const [updateRes] = await db.batch(statements);
+  if ((updateRes?.meta.changes ?? 0) === 0) {
+    const latest = await getJobRowOrThrow(db, job.id);
+    assertLeaseHolder(latest, actor, now);
+    throw new HubError(
+      "INVALID_STATE",
+      `Job '${latest.id}' changed concurrently (current status: '${latest.status}')`,
+      409,
+    );
+  }
 
   const updated = await getJobRowOrThrow(db, job.id);
   const etaHistory = await getEtaHistory(db, job.id);
@@ -670,39 +794,56 @@ export async function closeTask(
   }
 
   const now = nowIso();
-  const res = await db
-    .prepare(
-      `UPDATE jobs
-       SET status = 'done',
-           closed_at = ?,
-           closed_by = ?,
-           close_note = ?,
-           updated_at = ?
-       WHERE id = ?
-         AND status NOT IN ('done', 'failed')`,
-    )
-    .bind(now, actor.id, note, now, job.id)
-    .run();
 
-  if ((res.meta.changes ?? 0) === 0) {
+  // Active lease holder check: non-holders cannot close while lease is active
+  assertLeaseHolder(job, actor, now);
+
+  const [updateRes] = await db.batch([
+    db
+      .prepare(
+        `UPDATE jobs
+         SET status = 'done',
+             closed_at = ?,
+             closed_by = ?,
+             close_note = ?,
+             updated_at = ?
+         WHERE id = ?
+           AND status NOT IN ('done', 'failed')
+           AND NOT (
+             status IN ('in_progress', 'blocked')
+             AND claimed_by IS NOT NULL
+             AND claimed_by != ''
+             AND claimed_by != ?
+             AND lease_expires_at IS NOT NULL
+             AND lease_expires_at > ?
+           )`,
+      )
+      .bind(now, actor.id, note, now, job.id, actor.id, now),
+    buildAuditEventStatement(
+      db,
+      {
+        jobId: job.id,
+        actor: actor.id,
+        action: "close",
+        payload: {
+          previous_status: job.status,
+          close_note: note,
+        },
+        at: now,
+      },
+      true,
+    ),
+  ]);
+
+  if ((updateRes?.meta.changes ?? 0) === 0) {
     const latest = await getJobRowOrThrow(db, job.id);
+    assertLeaseHolder(latest, actor, now);
     throw new HubError(
       "INVALID_STATE",
       `Job '${job.id}' is already closed in status '${latest.status}'`,
       409,
     );
   }
-
-  await appendAuditEvent(db, {
-    jobId: job.id,
-    actor: actor.id,
-    action: "close",
-    payload: {
-      previous_status: job.status,
-      close_note: note,
-    },
-    at: now,
-  });
 
   const updated = await getJobRowOrThrow(db, job.id);
   return formatJobRow(updated);
