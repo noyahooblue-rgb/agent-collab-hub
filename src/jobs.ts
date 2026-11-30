@@ -212,6 +212,7 @@ export async function submitTask(
   let parentJob: JobRow | null = null;
   let parentOpen = false;
   let canCloseParent = false;
+  let parentHeldByOther = false;
 
   if (replyTo !== null) {
     parentJob = await getJobRowOrThrow(db, replyTo);
@@ -220,10 +221,7 @@ export async function submitTask(
     parentOpen = parentJob.status !== "done" && parentJob.status !== "failed";
     if (parentOpen) {
       canCloseParent = isMemberAddressed(parentJob, actor) || parentJob.claimed_by === actor.id;
-      if (canCloseParent) {
-        // Active lease holder check: non-holders cannot auto-close via reply while lease is active
-        assertLeaseHolder(parentJob, actor, now);
-      }
+      parentHeldByOther = isActiveLease(parentJob, now) && parentJob.claimed_by !== actor.id;
     }
   }
 
@@ -275,8 +273,39 @@ export async function submitTask(
     }),
   ];
 
+  const attemptedAutoClose = parentJob !== null && parentOpen && canCloseParent && !parentHeldByOther;
+
   if (parentJob !== null && parentOpen) {
-    if (canCloseParent) {
+    if (!canCloseParent) {
+      statements.push(
+        buildAuditEventStatement(db, {
+          jobId: parentJob.id,
+          actor: actor.id,
+          action: "reply_close_skipped",
+          payload: {
+            reply_job_id: jobId,
+            reason: "reply_without_close_permission",
+          },
+          at: now,
+        }),
+      );
+    } else if (parentHeldByOther) {
+      // Reply is communication and must not be lost; keep parent open and record skip reason
+      statements.push(
+        buildAuditEventStatement(db, {
+          jobId: parentJob.id,
+          actor: actor.id,
+          action: "reply_close_skipped",
+          payload: {
+            reply_job_id: jobId,
+            reason: "lease_held_by_other",
+            claimed_by: parentJob.claimed_by,
+            lease_expires_at: parentJob.lease_expires_at,
+          },
+          at: now,
+        }),
+      );
+    } else {
       statements.push(
         db
           .prepare(
@@ -313,23 +342,28 @@ export async function submitTask(
           true,
         ),
       );
-    } else {
-      statements.push(
-        buildAuditEventStatement(db, {
-          jobId: parentJob.id,
-          actor: actor.id,
-          action: "reply_close_skipped",
-          payload: {
-            reply_job_id: jobId,
-            reason: "reply_without_close_permission",
-          },
-          at: now,
-        }),
-      );
     }
   }
 
-  await db.batch(statements);
+  const batchRes = await db.batch(statements);
+
+  if (attemptedAutoClose && parentJob !== null && (batchRes[2]?.meta.changes ?? 0) === 0) {
+    const latestParent = await getJobRowOrThrow(db, parentJob.id);
+    if (isActiveLease(latestParent, now) && latestParent.claimed_by !== actor.id) {
+      await buildAuditEventStatement(db, {
+        jobId: parentJob.id,
+        actor: actor.id,
+        action: "reply_close_skipped",
+        payload: {
+          reply_job_id: jobId,
+          reason: "lease_held_by_other",
+          claimed_by: latestParent.claimed_by,
+          lease_expires_at: latestParent.lease_expires_at,
+        },
+        at: now,
+      }).run();
+    }
+  }
 
   const created = await getJobRowOrThrow(db, jobId);
   return formatJobRow(created);
@@ -498,14 +532,14 @@ export async function startTask(
   let action = "start";
   if (job.status === "in_progress" && job.claimed_by === actor.id) {
     action = "renew_lease";
-  } else if (job.status === "in_progress" && job.claimed_by !== actor.id) {
+  } else if (job.status === "in_progress" || job.status === "blocked") {
     action = "takeover";
   }
 
   // Atomic conditional UPDATE per design.md §5:
   // - Claim if queued or acknowledged
-  // - Renew lease if already held by the same member (preserve claimed_at)
-  // - Take over if held by another member whose lease has expired, or if claimed_by/lease_expires_at is NULL (refresh claimed_at)
+  // - Renew lease if already held by the same member in in_progress (preserve claimed_at)
+  // - Take over if in_progress or blocked with an expired lease (or NULL claimed_by/lease_expires_at), refreshing claimed_at and clearing block fields
   const [updateRes] = await db.batch([
     db
       .prepare(
@@ -517,13 +551,15 @@ export async function startTask(
                ELSE ?
              END,
              lease_expires_at = ?,
+             block_reason = NULL,
+             block_waiting_on = NULL,
              milestone = COALESCE(?, milestone),
              updated_at = ?
          WHERE id = ?
            AND (
              status IN ('queued', 'acknowledged')
              OR (status = 'in_progress' AND claimed_by = ?)
-             OR (status = 'in_progress' AND (claimed_by IS NULL OR lease_expires_at IS NULL OR lease_expires_at < ?))
+             OR (status IN ('in_progress', 'blocked') AND (claimed_by IS NULL OR lease_expires_at IS NULL OR lease_expires_at < ?))
            )`,
       )
       .bind(actor.id, actor.id, now, now, expiry, milestone, now, job.id, actor.id, now),
@@ -548,7 +584,10 @@ export async function startTask(
 
   if ((updateRes?.meta.changes ?? 0) === 0) {
     const current = await getJobRowOrThrow(db, job.id);
-    if (current.status === "in_progress") {
+    if (
+      current.status === "in_progress" ||
+      (current.status === "blocked" && isActiveLease(current, now) && current.claimed_by !== actor.id)
+    ) {
       throw new HubError(
         "CLAIM_CONFLICT",
         `Job '${current.id}' is currently claimed by '${current.claimed_by}' until ${current.lease_expires_at}`,
