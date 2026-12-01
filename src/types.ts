@@ -2,8 +2,51 @@ export interface Env {
   DB: D1Database;
   LEASE_MINUTES?: string;
   PATROL_QUEUE_HELD_MINUTES?: string;
+  PATROL_STUCK_BLOCKED_MINUTES?: string;
+  PATROL_APPROVAL_MINUTES?: string;
+  PATROL_APPROVAL_TARGETS?: string;
+  PATROL_DELIVERY_FAIL_THRESHOLD?: string;
+  PATROL_FAILURE_WINDOW_MINUTES?: string;
+  NIGHT_START_HOUR?: string;
+  NIGHT_END_HOUR?: string;
   TIMEZONE?: string;
+  WEBHOOK_URL?: string;
+  WEBHOOK_SECRET?: string;
+  WEBHOOK_MAX_RETRIES?: string;
+  WEBHOOK_RETRY_DELAY_MS?: string;
+  WEBHOOK_REPLAY_TOLERANCE_SECONDS?: string;
   BOARD_PUBLIC?: string;
+}
+
+export const PATROL_CATEGORIES = [
+  "stuck",
+  "queue_held",
+  "awaiting_approval",
+  "delivery_failing",
+] as const;
+export type PatrolCategory = (typeof PATROL_CATEGORIES)[number];
+
+export type PatrolStrategyBucket = "needs_decision" | "waiting_too_long" | "stuck";
+
+export interface PatrolStateRow {
+  entity_key: string;
+  category: PatrolCategory;
+  state: "active" | "resolved";
+  priority: JobPriority;
+  summary: string;
+  notified_at: string | null;
+  first_detected_at: string;
+  last_seen_at: string;
+  resolved_at: string | null;
+}
+
+export interface WebhookHealthRow {
+  id: number;
+  consecutive_failures: number;
+  last_error: string | null;
+  last_failure_at: string | null;
+  last_success_at: string | null;
+  updated_at: string;
 }
 
 export const JOB_STATUSES = [

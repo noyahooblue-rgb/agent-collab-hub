@@ -1,5 +1,6 @@
 import { authenticateMember, extractMemberToken } from "./auth.ts";
 import { handleMcpRequest } from "./mcp.ts";
+import { runPatrol } from "./patrol.ts";
 import { HubError, type Env } from "./types.ts";
 
 function json(body: unknown, status = 200): Response {
@@ -33,12 +34,27 @@ export default {
         return await handleMcpRequest(request, env, actor);
       } catch (err) {
         if (err instanceof HubError) {
-          return json({ error: err.code, message: err.message }, err.httpStatus);
+          return json(
+            {
+              error: err.code,
+              message: err.message,
+              ...(err.meta ? { details: err.meta } : {}),
+            },
+            err.httpStatus,
+          );
         }
         return json({ error: "INTERNAL_ERROR", message: "Unexpected server error" }, 500);
       }
     }
 
     return json({ error: "NOT_FOUND", message: "Route not found" }, 404);
+  },
+
+  async scheduled(
+    _controller: ScheduledController,
+    env: Env,
+    _ctx: ExecutionContext,
+  ): Promise<void> {
+    await runPatrol(env);
   },
 } satisfies ExportedHandler<Env>;

@@ -54,11 +54,21 @@ export async function authenticateMember(db: D1Database, rawToken: string): Prom
     throw new HubError("UNAUTHORIZED", "Invalid or disabled member token", 401);
   }
 
+  if (row.status === "paused") {
+    throw new HubError(
+      "FORBIDDEN",
+      `Member '${row.id}' is currently paused and cannot access the queue until restored to active`,
+      403,
+      { member_id: row.id, status: "paused", recoverable: true },
+    );
+  }
+
   if (row.status !== "active" && row.status !== "trial") {
     throw new HubError(
       "FORBIDDEN",
       `Member '${row.id}' is not permitted to access the queue (status: ${row.status})`,
       403,
+      { member_id: row.id, status: row.status, recoverable: false },
     );
   }
 

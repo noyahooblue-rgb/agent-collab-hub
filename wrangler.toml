@@ -3,7 +3,7 @@ main = "src/index.ts"
 compatibility_date = "2025-04-01"
 
 # Template configuration: replace placeholder IDs before deploying to Cloudflare.
-# Never commit real database IDs, domains, or tokens to the repository.
+# Never commit real database IDs, domains, webhook URLs, secrets, or tokens to the repository.
 
 [[d1_databases]]
 binding = "DB"
@@ -11,8 +11,21 @@ database_name = "agent-collab-hub-db"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
+[triggers]
+crons = ["*/15 * * * *"]
+
 [vars]
 LEASE_MINUTES = "30"
 PATROL_QUEUE_HELD_MINUTES = "30"
+PATROL_STUCK_BLOCKED_MINUTES = "0"
+PATROL_APPROVAL_MINUTES = "0"
+PATROL_APPROVAL_TARGETS = "user,approver,reviewer,architect"
+PATROL_DELIVERY_FAIL_THRESHOLD = "3"
+PATROL_FAILURE_WINDOW_MINUTES = "60"
+NIGHT_START_HOUR = "23"
+NIGHT_END_HOUR = "8"
 TIMEZONE = "UTC"
+WEBHOOK_MAX_RETRIES = "2"
+WEBHOOK_RETRY_DELAY_MS = "200"
+WEBHOOK_REPLAY_TOLERANCE_SECONDS = "300"
 BOARD_PUBLIC = "false"
