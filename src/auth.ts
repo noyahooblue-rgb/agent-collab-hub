@@ -5,20 +5,25 @@ interface AuthLookupRow extends MemberRow {
   token_disabled: number;
 }
 
+export function extractBearerToken(request: Request): string | null {
+  const authHeader = request.headers.get("authorization") ?? request.headers.get("Authorization");
+  if (!authHeader) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  if (match && match[1]) {
+    const token = match[1].trim();
+    if (token.length > 0) return token;
+  }
+  return null;
+}
+
 /**
  * Extracts a member token from either:
  * 1. `Authorization: Bearer <token>` header (preferred)
  * 2. Path-form `/mcp/<token>` (officially supported per design.md §7)
  */
 export function extractMemberToken(request: Request, pathname: string): string | null {
-  const authHeader = request.headers.get("authorization") ?? request.headers.get("Authorization");
-  if (authHeader) {
-    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
-    if (match && match[1]) {
-      const token = match[1].trim();
-      if (token.length > 0) return token;
-    }
-  }
+  const bearer = extractBearerToken(request);
+  if (bearer) return bearer;
 
   if (pathname.startsWith("/mcp/")) {
     const segment = pathname.slice("/mcp/".length);
@@ -33,6 +38,23 @@ export function extractMemberToken(request: Request, pathname: string): string |
   }
 
   return null;
+}
+
+export function isViewerOnlyMember(member: Pick<Member, "roles">): boolean {
+  return member.roles.length > 0 && member.roles.every((role) => role === "viewer");
+}
+
+export async function authenticateBoardViewer(db: D1Database, rawToken: string): Promise<Member> {
+  const member = await authenticateMember(db, rawToken);
+  if (!member.roles.includes("viewer")) {
+    throw new HubError(
+      "FORBIDDEN",
+      `Member '${member.id}' does not hold the 'viewer' role required for /api/board.json`,
+      403,
+      { member_id: member.id, required_role: "viewer" },
+    );
+  }
+  return member;
 }
 
 export async function authenticateMember(db: D1Database, rawToken: string): Promise<Member> {

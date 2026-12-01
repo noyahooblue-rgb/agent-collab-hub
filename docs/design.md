@@ -88,7 +88,22 @@ hash（SHA-256 十六进制，唯一）、member_id、label、disabled、created
 
 管理接口：jobs（列表、新建、领取、回写结果、标记失败、关闭、更新进度、纠错）、members（读写）、tokens（签发、列表、停用、启用）；鉴权独立（管理员令牌只守 /admin/*，与成员令牌体系分开）。
 
-白板数据接口：`GET /api/board.json`，服务端按白板数据契约 v1（board-data-contract）从 jobs 聚合生成：project → versions（按消息的 milestone 字段分组；没填 milestone 的归该项目的「未归类」分组，不猜）、tasks（type=task/delivery 及其回复链）、四色状态映射、超时小时数、thread 摘要。milestone 可由 start_task / update_task_progress 补填。鉴权：**默认需要只读查看令牌**（viewer 角色：只能读白板聚合数据，读不到消息正文全文）；只有部署者显式设置 `BOARD_PUBLIC=true` 才允许同源免鉴权（团队工作内容默认不公开）。
+白板数据接口：`GET /api/board.json`，服务端按白板数据契约 v1（board-data-contract）从 `jobs`、`members`、`patrol_state`、`audit_events` 聚合生成（只读，绝不返回消息正文 `details` / `result_text`）：
+
+- **鉴权**：默认需要只读查看令牌（`Authorization: Bearer <token>`，对应 `members.roles` 含 `viewer` 且状态为 `active`/`trial`；仅持 `viewer` 角色的令牌禁止访问 `/mcp`，确保读不到消息正文全文）；仅当部署者显式设置 `BOARD_PUBLIC=true` 时允许免鉴权公开访问。
+- **查询过滤参数**：
+  - `project`：按项目名精确过滤（缺省项目的任务归「未归类项目」）；
+  - `milestone`：按版本/批次精确过滤（未填 `milestone` 的任务归「未归类」）；
+  - `status`：按原始状态（`queued`/`acknowledged`/`in_progress`/`blocked`/`done`/`failed`）或白板四色（`green`/`blue`/`orange`/`pink`）过滤；
+  - `member`：按负责成员过滤（匹配 `to_member` 或 `claimed_by`）；
+  - `include_done`：默认 `true`；设为 `false` 时隐藏已完成（`done`）任务；
+  - `days_before` / `days_after`：时间轴窗口（默认 `2` / `5`，即今天 −2 天 → +5 天，上限 30）。
+- **返回字段表（`contract_version: "v1"`）**：
+  - 顶层：`contract_version`、`generated_at`、`timezone`、`today`、`timeline`（`start_date`/`end_date`/`days`）、`filters`、`summary`（`projects`/`tasks_total`/`by_color`/`active_alerts`）、`projects`、`alerts`（`jobs` / `system`）；
+  - `projects[]`：`name`、`current_milestone`、`progress`（`done`/`total`）、`next_delivery_date`、`waiting_on_user`、`versions[]`（`name`/`status`: `released|in_progress|planned`/`target_date`/`done`/`total`）、`tasks[]`；
+  - `tasks[]`：`job_id`、`title`、`type`、`status`、`board_color`（`green`/`blue`/`orange`/`pink`）、`priority`、`project`、`milestone`、`from_member`、`to_member`、`to_role`、`assignee_display`、`claimed_by`、`lease_expires_at`、`steps_total`、`current_step`、`eta`、`target_date`、`overdue_hours`、`waiting_hours`、`block_reason`、`block_waiting_on`、`created_at`、`updated_at`、`alerts`（合并后的单据巡检告警或 `null`）、`thread[]`（回复链摘要，无正文）、`timeline_events[]`（审计摘要，无正文）。
+- **巡检双响合并口径（接口层合并）**：同一单同时命中多类活跃 `patrol_state` 告警（如同时命中 `stuck` 与 `awaiting_approval`）时，在 `GET /api/board.json` 接口层按 `job_id` 合并为单条 `MergedJobAlert`（`categories[]` 按严重度 `stuck > delivery_failing > awaiting_approval > queue_held` 排序、`primary_category` 取最高严重度、`priority` 任一为 `urgent` 则取 `urgent`、`summaries[]` 去重汇总、`merged_count` 记命中数），同时挂在对应任务卡的 `alerts` 与顶层 `alerts.jobs[]`；系统级告警（`webhook:outbound`、`queue:delivery_failures`）单列于 `alerts.system[]`。
+- milestone 可由 `start_task` / `update_task_progress` 补填。
 
 状态机与校验：六态（queued / acknowledged / in_progress / blocked / done / failed）；回复自动关闭原消息（记 closed_via）；ETA 变更留痕；blocked 必填 block_reason + block_waiting_on；result 正文有占位防护（过短的占位文本拒绝写入）；外加 §5 的领取/租约迁移。
 

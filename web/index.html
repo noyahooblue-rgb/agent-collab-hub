@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>协作中心 · 进度白板</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <div class="title-row">
+          <h1>协作中心 · 进度白板</h1>
+          <span id="data-source-badge" class="source-badge" hidden>待接入</span>
+        </div>
+        <p class="subtitle">一眼看清：每个项目到哪了、谁在做、哪天完</p>
+      </div>
+
+      <div class="topbar-right">
+        <div class="legend" aria-label="状态图例">
+          <span class="legend-item"><i class="swatch swatch-green"></i>已完成</span>
+          <span class="legend-item"><i class="swatch swatch-blue"></i>进行中</span>
+          <span class="legend-item"><i class="swatch swatch-orange"></i>等人处理</span>
+          <span class="legend-item"><i class="swatch swatch-pink"></i>超时或卡住</span>
+        </div>
+        <div class="toolbar" aria-label="画布视图控制">
+          <button type="button" id="btn-zoom-out" title="缩小">−</button>
+          <span id="zoom-label" class="zoom-label">100%</span>
+          <button type="button" id="btn-zoom-in" title="放大">+</button>
+          <button type="button" id="btn-today" title="定位到今天">今天</button>
+          <button type="button" id="btn-reset" title="重置视角">重置</button>
+        </div>
+      </div>
+    </header>
+
+    <div id="system-alerts-banner" class="system-alerts-banner" hidden></div>
+
+    <main id="viewport" class="canvas-viewport" aria-label="无限进度白板画布">
+      <div id="canvas-stage" class="canvas-stage">
+        <div id="board-root" class="board-root"></div>
+      </div>
+    </main>
+
+    <aside id="detail-drawer" class="detail-drawer" aria-hidden="true">
+      <div class="drawer-header">
+        <div>
+          <div id="drawer-job-id" class="drawer-job-id"></div>
+          <h2 id="drawer-title" class="drawer-title"></h2>
+        </div>
+        <button type="button" id="drawer-close" class="drawer-close" aria-label="关闭详情">✕</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </aside>
+    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
