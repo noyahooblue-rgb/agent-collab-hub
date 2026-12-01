@@ -107,12 +107,13 @@ hash（SHA-256 十六进制，唯一）、member_id、label、disabled、created
 
 Worker Cron Triggers 每 15 分钟一轮（`crons = ["*/15 * * * *"]`）：
 
-- 告警分类（阈值全走环境变量配置）：
+- 告警分类（阈值全走环境变量配置；巡检等待时长统一按 `updated_at`（最近一次活动）计算，有进展即重置）：
   - `stuck`：`status = 'blocked'`（等待时长 ≥ `PATROL_STUCK_BLOCKED_MINUTES`，默认 0），或 `status = 'in_progress'` 且租约过期/缺失无人接管；
   - `queue_held`：`status IN ('queued','acknowledged')`（非 `ruling_request`）等待超过 `PATROL_QUEUE_HELD_MINUTES`（默认 30 分钟）；
   - `awaiting_approval`：未关闭的 `type = 'ruling_request'`，或 `blocked` 且 `block_waiting_on` 命中可配目标列表 `PATROL_APPROVAL_TARGETS`（默认 `user,approver,reviewer,architect`），且等待时长 ≥ `PATROL_APPROVAL_MINUTES`（默认 0）；
   - `delivery_failing`：出站 webhook 连续失败次数达到 `PATROL_DELIVERY_FAIL_THRESHOLD`（默认 3，`entity_key = 'webhook:outbound'`），或近 `PATROL_FAILURE_WINDOW_MINUTES`（默认 60 分钟）内 `status = 'failed'` 单据数达到 `PATROL_DELIVERY_FAIL_THRESHOLD`（`entity_key = 'queue:delivery_failures'`）。
   - 分类做法参考开源项目 zzw09773/agent-board 的 patrol。
+  - 已知限制：webhook 自身故障时，`delivery_failing`（`webhook:outbound`）告警无法经 webhook 外送，只能在 `patrol_state` 与审计（`audit_events`）中查看。
 - 去重与恢复：同一 `(entity_key, category)` 在本轮活跃期内仅推送一次（`patrol_state.notified_at` 留痕）；条件解除后转为 `resolved`，对此前已通知过的活跃告警发送一条 `patrol.recovery` 恢复通知。
 - 夜间规则：部署者时区 `TIMEZONE` 下 `[NIGHT_START_HOUR, NIGHT_END_HOUR)`（默认 `23:00–08:00`，两者相等可关闭夜间静默）期间只推 `urgent`；非 `urgent` 告警记入 `patrol_state`（`notified_at = NULL`）并写 `patrol_suppressed_night` 审计，若次日白天仍活跃则补推一次。
 - 出站 webhook（HMAC-SHA256 签名）：
