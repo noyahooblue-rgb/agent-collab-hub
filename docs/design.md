@@ -118,7 +118,8 @@ hash（SHA-256 十六进制，唯一）、member_id、label、disabled、created
 - 无人值守自动领取（`start_task` 可选参数 `via="auto"`，缺省为 `"manual"`）：
   - 全局开关 `AUTO_MODE`（默认 `"off"`，仅设为 `"on"` 时允许 `via="auto"` 领取，人工领取不受影响）；
   - 目标单必须具备 `auto_ok = 1`，否则返回 `403 FORBIDDEN`；
-  - 每日限额 `AUTO_DAILY_LIMIT`（默认 `5`）：按 `audit_events` 中当日（UTC 日界）该成员 `action IN ('start','takeover')` 且 `via="auto"` 的记录计数（不新增表），超限返回 `429 RATE_LIMITED`（本人续租 `renew_lease` 不消耗限额）；
+  - 每日限额 `AUTO_DAILY_LIMIT`（默认 `5`）：按 `audit_events` 中当日（UTC 日界）该成员 `action IN ('start','takeover')` 且 `via="auto"` 的记录计数（不新增表），超限返回 `429 RATE_LIMITED`（本人续租 `renew_lease` 不消耗限额）。口径说明：日界有意按 UTC 计算（即北京时间 08:00 重置），不按 `TIMEZONE` 换算；
+  - 已知限制：限额为先计数后领取、非原子，同一成员多个自动客户端并发时理论上可越界一张；当前每个成员只有一个无人值守客户端，代价可接受，以后多客户端时改为领取事务内复查；
   - 自动单租约时长为 `AUTO_LEASE_MINUTES`（默认 `60` 分钟），人工领取维持 `LEASE_MINUTES`（默认 `30` 分钟）。
 - 租约内只有持有人能写：当 `status` 为 `in_progress` 或 `blocked`、`claimed_by` 非空且 `lease_expires_at` 晚于当前时间时，`update_task_progress`（改进度/ETA/milestone、block、unblock）与 `close_task` 均要求操作人等于 `claimed_by`，否则返回 `409 CLAIM_CONFLICT`（报出持有人与租约到期时间）；非持有人须等租约过期后先 `start_task` 接管再操作。`unblock` 不更改 `claimed_by`，持有人解除挂起时仅续租。带 `reply_to` 的回复（`submit_task` / `reply_task`）属于通讯、不因关单条件不满足而丢失：仅原单收件人或持有人且未被第三方持有活动租约时自动关闭原单；若回复人无权限则照常创建回复但不关原单并记审计 `reply_close_skipped`（`reason=reply_without_close_permission`），若原单被第三方持有活动租约同样照常创建回复但不关原单并记审计 `reply_close_skipped`（`reason=lease_held_by_other`）。
 - 管理侧 claim 与 start_task 共用同一套字段与条件，不留两条领取路径。
