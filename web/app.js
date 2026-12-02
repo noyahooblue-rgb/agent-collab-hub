@@ -67,6 +67,8 @@ const state = {
   token: getSavedToken(),
   activeTab: "now",
   boardMode: window.innerWidth >= 900 ? "canvas" : "agenda",
+  boardZoom: 1,
+  collapsedLanes: new Set(),
   daysBefore: 2,
   projectScope: "active", // "active" | "all"
   selectedProject: null,
@@ -135,14 +137,58 @@ function hydrateDynamicLayout(rootEl) {
     const pct = Math.max(0, Math.min(100, Number(fill.getAttribute("data-pct")) || 0));
     fill.style.width = `${pct}%`;
   }
-  const grid = rootEl.querySelector(".canvas-grid[data-canvas-cols]");
-  if (grid) {
-    const cols = Number(grid.getAttribute("data-canvas-cols")) || 8;
-    const template = `160px repeat(${cols}, minmax(110px, 1fr))`;
-    for (const row of grid.querySelectorAll("[data-canvas-row]")) {
-      row.style.gridTemplateColumns = template;
-    }
+  for (const el of rootEl.querySelectorAll("[data-w]")) {
+    el.style.width = `${Number(el.getAttribute("data-w"))}px`;
   }
+  for (const el of rootEl.querySelectorAll("[data-h]")) {
+    el.style.height = `${Number(el.getAttribute("data-h"))}px`;
+  }
+  for (const el of rootEl.querySelectorAll("[data-left]")) {
+    el.style.left = `${Number(el.getAttribute("data-left"))}px`;
+  }
+  for (const el of rootEl.querySelectorAll("[data-top]")) {
+    el.style.top = `${Number(el.getAttribute("data-top"))}px`;
+  }
+  const stage = rootEl.querySelector(".tl-stage[data-scale]");
+  if (stage) {
+    const scale = Number(stage.getAttribute("data-scale")) || 1;
+    stage.style.transform = scale === 1 ? "" : `scale(${scale})`;
+  }
+  bindTimelinePan(rootEl);
+}
+
+function bindTimelinePan(rootEl) {
+  const vp = rootEl.querySelector("#tl-viewport");
+  if (!vp || vp.dataset.panBound === "1") return;
+  vp.dataset.panBound = "1";
+  let dragging = false;
+  let startX = 0;
+  let startY = 0;
+  let origLeft = 0;
+  let origTop = 0;
+
+  vp.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("button, a, input")) return;
+    dragging = true;
+    startX = e.clientX;
+    startY = e.clientY;
+    origLeft = vp.scrollLeft;
+    origTop = vp.scrollTop;
+    vp.classList.add("is-dragging");
+  });
+  vp.addEventListener("pointermove", (e) => {
+    if (!dragging) return;
+    vp.scrollLeft = origLeft - (e.clientX - startX);
+    vp.scrollTop = origTop - (e.clientY - startY);
+  });
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    vp.classList.remove("is-dragging");
+  };
+  vp.addEventListener("pointerup", endDrag);
+  vp.addEventListener("pointercancel", endDrag);
+  vp.addEventListener("pointerleave", endDrag);
 }
 
 function closeMoreMenu() {
@@ -680,6 +726,27 @@ document.addEventListener("click", async (e) => {
   if (boardModeBtn) {
     state.boardMode = boardModeBtn.getAttribute("data-board-mode") || "agenda";
     renderActiveTab();
+    return;
+  }
+
+  const zoomBtn = e.target.closest("[data-board-zoom]");
+  if (zoomBtn) {
+    const dir = zoomBtn.getAttribute("data-board-zoom");
+    if (dir === "in") state.boardZoom = Math.min(1.4, Math.round((state.boardZoom + 0.15) * 100) / 100);
+    else if (dir === "out") state.boardZoom = Math.max(0.6, Math.round((state.boardZoom - 0.15) * 100) / 100);
+    else state.boardZoom = 1;
+    renderActiveTab();
+    return;
+  }
+
+  const toggleLaneBtn = e.target.closest("[data-toggle-lane]");
+  if (toggleLaneBtn) {
+    const laneName = toggleLaneBtn.getAttribute("data-toggle-lane");
+    if (laneName) {
+      if (state.collapsedLanes.has(laneName)) state.collapsedLanes.delete(laneName);
+      else state.collapsedLanes.add(laneName);
+      renderActiveTab();
+    }
     return;
   }
 

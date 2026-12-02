@@ -972,19 +972,50 @@ export function renderBoardView(boardData, state) {
   const mode = state.boardMode;
   const lanes = (boardData.projects || []).filter((p) => (p.tasks || []).length > 0);
 
+  const DAY_W = 200;
+  const LEFT_W = 250;
+  const CARD_W = 190;
+  const CARD_H = 88;
+  const CARD_GAP = 10;
+
+  const legendHtml = `
+    <div class="board-legend" aria-label="状态图例">
+      <span class="leg-item"><span class="leg-swatch green"></span>已完成</span>
+      <span class="leg-item"><span class="leg-swatch blue"></span>进行中</span>
+      <span class="leg-item"><span class="leg-swatch orange"></span>等人处理</span>
+      <span class="leg-item"><span class="leg-swatch pink"></span>超时/卡住</span>
+    </div>
+  `;
+
+  const zoomPct = Math.round((state.boardZoom || 1) * 100);
   const header = `
-    <div>
-      <h1 class="lt">白板</h1>
-      <p class="sub">${esc(formatDateWeekday(today, tz))}</p>
+    <div class="board-head-row">
+      <div>
+        <h1 class="lt">白板</h1>
+        <p class="sub">一眼看清：每个项目到哪了、谁在做、哪天完</p>
+      </div>
+      ${legendHtml}
     </div>
     <div class="board-toolbar">
       <div class="seg" role="tablist" aria-label="白板视图切换">
         <button type="button" class="segi ${mode === "agenda" ? "on" : ""}" data-board-mode="agenda">日程</button>
         <button type="button" class="segi ${mode === "canvas" ? "on" : ""}" data-board-mode="canvas">画布</button>
       </div>
-      <button type="button" class="tint tint-sm" data-load-more-done="1">
-        ${state.daysBefore >= 30 ? "窗口已达 30 天" : `向前扩展 (${state.daysBefore} 天)`}
-      </button>
+      <div class="board-toolbar-right">
+        ${
+          mode === "canvas"
+            ? `<div class="zoom-group" aria-label="画布缩放">
+                <button type="button" class="zoom-btn" data-board-zoom="out" aria-label="缩小">−</button>
+                <span class="zoom-val">${zoomPct}%</span>
+                <button type="button" class="zoom-btn" data-board-zoom="in" aria-label="放大">+</button>
+                <button type="button" class="zoom-btn zoom-reset" data-board-zoom="reset">重置</button>
+              </div>`
+            : ""
+        }
+        <button type="button" class="tint tint-sm" data-load-more-done="1">
+          ${state.daysBefore >= 30 ? "窗口已达 30 天" : `向前扩展 (${state.daysBefore} 天)`}
+        </button>
+      </div>
     </div>
   `;
 
@@ -1039,114 +1070,192 @@ export function renderBoardView(boardData, state) {
     `;
   }
 
-  // Canvas view: aligned with prototype (milestone pill chain top, 4-line left summary, terracotta "今天" line)
+  // Timeline Canvas View (aligned with Drive prototype spec)
+  const trackW = Math.max(days.length, 1) * DAY_W;
+  const totalW = LEFT_W + trackW;
+  const firstDay = days[0] || today;
+  const lastDay = days[days.length - 1] || today;
+  const dayIndexOf = (ymd) => {
+    const d = ymd || today;
+    if (d <= firstDay) return 0;
+    if (d >= lastDay) return days.length - 1;
+    const idx = days.indexOf(d);
+    if (idx >= 0) return idx;
+    const diff = Math.round((Date.parse(`${d}T00:00:00Z`) - Date.parse(`${firstDay}T00:00:00Z`)) / 86_400_000);
+    return Math.max(0, Math.min(days.length - 1, diff));
+  };
+
+  const todayIdx = dayIndexOf(today);
+  const todayX = LEFT_W + todayIdx * DAY_W + Math.round(DAY_W / 2);
+
+  const axisTicksHtml = days
+    .map(
+      (d, idx) =>
+        `<div class="tl-tick" data-left="${idx * DAY_W}" data-w="${DAY_W}">
+          <span class="tl-tick-label">${esc(d.slice(5))}</span>
+        </div>`,
+    )
+    .join("");
+
+  const collapsedSet = state.collapsedLanes || new Set();
+
+  const lanesHtml = lanes
+    .map((lane) => {
+      const projName = normalizeProjectName(lane.name);
+      const isCollapsed = collapsedSet.has(lane.name);
+      const ms = normalizeMilestoneName(lane.current_milestone);
+      const namedVersions = (lane.versions || []).filter(
+        (v) => normalizeMilestoneName(v.name) !== null,
+      );
+      const inProgCount = (lane.tasks || []).filter((t) => t.status === "in_progress").length;
+
+      // Left 4-line summary
+      const line1 = ms ? `当前 ${ms}` : `进度 ${lane.progress.done} / ${lane.progress.total}`;
+      const line2 = ms
+        ? `进度 ${lane.progress.done} / ${lane.progress.total}`
+        : `${inProgCount} 张进行中`;
+      const line3 = `下个交付 ${lane.next_delivery_date ? formatMonthDay(lane.next_delivery_date, tz) : "未设定"}`;
+      const line4 = lane.waiting_on_user ? `等你：${lane.waiting_on_user}` : "";
+
+      // Upper row inside swimlane: milestone pills aligned to timeline X-axis with arrows
+      let prevPillRight = -20;
+      const msNodes = namedVersions.map((v, idx) => {
+        const rawX = v.target_date ? dayIndexOf(v.target_date) * DAY_W + 12 : idx * 170 + 12;
+        const x = Math.max(rawX, prevPillRight + 28);
+        const estW = Math.max(118, Math.min(188, (v.name.length + 7) * 12));
+        prevPillRight = x + estW;
+        const cls =
+          v.status === "released"
+            ? "pill-released"
+            : v.status === "in_progress"
+              ? "pill-in_progress"
+              : "pill-planned";
+        const lbl =
+          v.status === "released"
+            ? `${v.name} 已发布`
+            : v.status === "in_progress"
+              ? `${v.name}${v.target_date ? ` 预计 ${formatMonthDay(v.target_date, tz)}` : " 进行中"}`
+              : `${v.name} 规划中`;
+        return { x, estW, cls, lbl, prevRight: idx > 0 ? prevPillRight - estW : null };
+      });
+
+      const msTrackHtml =
+        msNodes.length > 0
+          ? `<div class="tl-ms-track" data-w="${trackW}">
+              ${msNodes
+                .map((n, idx) => {
+                  const arrowHtml =
+                    idx > 0
+                      ? `<span class="tl-ms-arrow" data-left="${n.x - 22}">→</span>`
+                      : "";
+                  return `${arrowHtml}<span class="pill pill-xs tl-ms-pill ${n.cls}" data-left="${n.x}">${esc(n.lbl)}</span>`;
+                })
+                .join("")}
+            </div>`
+          : "";
+
+      // Lower row inside swimlane: task cards aligned to timeline X-axis, stacked cleanly per day column
+      const slotCountByCol = new Map();
+      let maxRows = 1;
+      const positionedCards = (lane.tasks || []).map((t) => {
+        const colIdx = dayIndexOf(t.target_date || today);
+        const rowIdx = slotCountByCol.get(colIdx) || 0;
+        slotCountByCol.set(colIdx, rowIdx + 1);
+        if (rowIdx + 1 > maxRows) maxRows = rowIdx + 1;
+
+        const x = colIdx * DAY_W + 5;
+        const y = rowIdx * (CARD_H + CARD_GAP) + 8;
+        const prereq = isPrereqTask(t);
+        const colorCls = prereq ? "prereq" : t.board_color;
+
+        // 3 lines per prototype spec:
+        // Line 1: title
+        // Line 2: assignee · step n/m or status (or 等前置)
+        // Line 3: 已超时 N 小时 (if pink/overdue) OR 预计 M月D日
+        const line2Text = prereq
+          ? `等前置：${prereqDisplay(t)}`
+          : t.steps_total > 0 && t.status !== "done"
+            ? `${t.assignee_display} · 第 ${t.current_step}/${t.steps_total} 步`
+            : `${t.assignee_display} · ${statusLabel(t.status)}`;
+
+        const isOverdue = !prereq && t.board_color === "pink" && (t.overdue_hours || 0) > 0;
+        const line3Text = isOverdue
+          ? `已超时 ${Math.max(1, Math.round(t.overdue_hours))} 小时`
+          : t.eta
+            ? `预计 ${formatMonthDay(t.eta, tz)}`
+            : t.status === "done"
+              ? `已完成 ${formatMonthDay(t.updated_at, tz)}`
+              : `更新 ${formatMonthDay(t.updated_at, tz)}`;
+
+        return `
+          <button
+            type="button"
+            class="tl-card ${esc(colorCls)}"
+            data-open-task="${esc(t.job_id)}"
+            data-left="${x}"
+            data-top="${y}"
+            data-w="${CARD_W}"
+          >
+            <div class="tl-card-l1">${esc(t.title)}</div>
+            <div class="tl-card-l2">${esc(line2Text)}</div>
+            <div class="tl-card-l3 ${isOverdue ? "c-tRed" : ""}">${esc(line3Text)}</div>
+          </button>
+        `;
+      });
+
+      const cardsTrackH = Math.max(112, maxRows * (CARD_H + CARD_GAP) + 16);
+
+      return `
+        <section class="tl-lane ${isCollapsed ? "is-collapsed" : ""}" data-w="${totalW}">
+          <div class="tl-lane-left" data-w="${LEFT_W}">
+            <div class="tl-lane-head">
+              <span class="lane-title">${esc(projName)}</span>
+              <button
+                type="button"
+                class="lane-collapse-btn"
+                data-toggle-lane="${esc(lane.name)}"
+                aria-expanded="${isCollapsed ? "false" : "true"}"
+                aria-label="${isCollapsed ? "展开泳道" : "折叠泳道"}"
+              >${isCollapsed ? "▸" : "▾"}</button>
+            </div>
+            <div class="lane-summary">
+              <div class="lane-sum-line lane-sum-strong">${esc(line1)}</div>
+              <div class="lane-sum-line">${esc(line2)}</div>
+              <div class="lane-sum-line">${esc(line3)}</div>
+              ${line4 ? `<div class="lane-sum-line c-tOrange">${esc(line4)}</div>` : ""}
+            </div>
+          </div>
+          ${
+            isCollapsed
+              ? `<div class="tl-lane-collapsed-hint">已折叠 · 共 ${(lane.tasks || []).length} 张任务卡</div>`
+              : `<div class="tl-lane-right" data-w="${trackW}">
+                  ${msTrackHtml}
+                  <div class="tl-cards-track" data-w="${trackW}" data-h="${cardsTrackH}">
+                    ${positionedCards.join("")}
+                  </div>
+                </div>`
+          }
+        </section>
+      `;
+    })
+    .join("");
+
   return `
     ${header}
-    <div class="board-canvas-scroll" aria-label="项目时间轴白板">
-      <div class="canvas-grid" data-canvas-cols="${days.length}">
-        <div class="canvas-header-row" data-canvas-row="1">
-          <div class="canvas-lane-col">项目泳道</div>
-          ${days
-            .map(
-              (d) =>
-                `<div class="canvas-day-col ${d === today ? "is-today" : ""}">${esc(d.slice(5))}${
-                  d === today ? '<div class="today-tag">今天</div>' : ""
-                }</div>`,
-            )
-            .join("")}
+    <div id="tl-viewport" class="tl-viewport" aria-label="项目时间轴画布">
+      <div class="tl-stage" data-w="${totalW}" data-scale="${state.boardZoom || 1}">
+        <div class="tl-today-line" data-left="${todayX}">
+          <span class="tl-today-badge">今天</span>
         </div>
-        ${lanes
-          .map((lane) => {
-            const firstDay = days[0] || today;
-            const lastDay = days[days.length - 1] || today;
-            const bucketByDay = new Map(days.map((d) => [d, []]));
-            for (const t of lane.tasks || []) {
-              let col = t.target_date || today;
-              if (col < firstDay) col = firstDay;
-              if (col > lastDay) col = lastDay;
-              if (!bucketByDay.has(col)) col = today;
-              const arr = bucketByDay.get(col);
-              if (arr) arr.push(t);
-            }
-            const projName = normalizeProjectName(lane.name);
-            const ms = normalizeMilestoneName(lane.current_milestone);
-            const namedVersions = (lane.versions || []).filter(
-              (v) => normalizeMilestoneName(v.name) !== null,
-            );
-            const inProgCount = (lane.tasks || []).filter((t) => t.status === "in_progress").length;
-
-            const pillsBar =
-              namedVersions.length > 0
-                ? `<div class="lane-pills-row">
-                    <div class="pills">
-                      ${namedVersions
-                        .map((v, idx) => {
-                          const cls =
-                            v.status === "released"
-                              ? "pill-released"
-                              : v.status === "in_progress"
-                                ? "pill-in_progress"
-                                : "pill-planned";
-                          const lbl =
-                            v.status === "released"
-                              ? `${v.name} 已发布`
-                              : v.status === "in_progress"
-                                ? `${v.name}${v.target_date ? ` 预计 ${formatMonthDay(v.target_date, tz)}` : " 进行中"}`
-                                : `${v.name} 规划中`;
-                          return `${idx > 0 ? '<span class="arrow" aria-hidden="true">→</span>' : ""}<span class="pill pill-xs ${cls}">${esc(lbl)}</span>`;
-                        })
-                        .join("")}
-                    </div>
-                  </div>`
-                : "";
-
-            // 4-line left summary: Line 1 = milestone (or project progress when no milestone), Line 2 = progress, Line 3 = next delivery, Line 4 = waiting on user
-            const line1 = ms ? `当前 ${ms}` : `进度 ${lane.progress.done}/${lane.progress.total}`;
-            const line2 = ms
-              ? `进度 ${lane.progress.done}/${lane.progress.total}`
-              : `${inProgCount} 张进行中`;
-            const line3 = `下个交付 ${lane.next_delivery_date ? formatMonthDay(lane.next_delivery_date, tz) : "未设定"}`;
-            const line4 = lane.waiting_on_user ? `等你：${lane.waiting_on_user}` : "等你：无";
-
-            return `
-              <div class="canvas-lane-block">
-                ${pillsBar}
-                <div class="canvas-lane-row" data-canvas-row="1">
-                  <div class="canvas-lane-col">
-                    <div class="lane-title">${esc(projName)}</div>
-                    <div class="lane-summary">
-                      <div class="lane-sum-line">${esc(line1)}</div>
-                      <div class="lane-sum-line">${esc(line2)}</div>
-                      <div class="lane-sum-line">${esc(line3)}</div>
-                      <div class="lane-sum-line ${lane.waiting_on_user ? "c-tOrange" : ""}">${esc(line4)}</div>
-                    </div>
-                  </div>
-                  ${days
-                    .map(
-                      (d) => `
-                    <div class="canvas-cell ${d === today ? "is-today" : ""}">
-                      ${(bucketByDay.get(d) || [])
-                        .map((t) => {
-                          const prereq = isPrereqTask(t);
-                          const cardCls = prereq ? "prereq" : t.board_color;
-                          const sub = prereq
-                            ? `等前置：${prereqDisplay(t)}`
-                            : `${t.assignee_display} · ${statusLabel(t.status)}`;
-                          return `
-                            <button type="button" class="canvas-card ${esc(cardCls)}" data-open-task="${esc(t.job_id)}">
-                              <div class="canvas-card-title">${esc(t.title)}</div>
-                              <div class="canvas-card-sub">${esc(sub)}</div>
-                            </button>`;
-                        })
-                        .join("")}
-                    </div>`,
-                    )
-                    .join("")}
-                </div>
-              </div>
-            `;
-          })
-          .join("")}
+        <div class="tl-axis-row" data-w="${totalW}">
+          <div class="tl-axis-gutter" data-w="${LEFT_W}">项目 / 摘要</div>
+          <div class="tl-axis-track" data-w="${trackW}">
+            ${axisTicksHtml}
+          </div>
+        </div>
+        <div class="tl-lanes-wrap">
+          ${lanesHtml}
+        </div>
       </div>
     </div>
   `;
