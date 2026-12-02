@@ -126,6 +126,12 @@ export const MCP_TOOLS = [
       properties: {
         job_id: { type: "string", minLength: 1 },
         milestone: { type: "string" },
+        via: {
+          description:
+            "Claim mode: 'manual' (default) or 'auto' (unattended claim, subject to AUTO_MODE, auto_ok, AUTO_DAILY_LIMIT, and AUTO_LEASE_MINUTES).",
+          type: "string",
+          enum: ["manual", "auto"],
+        },
       },
       required: ["job_id"],
     },
