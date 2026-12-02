@@ -17,6 +17,7 @@ export interface Env {
   WEBHOOK_RETRY_DELAY_MS?: string;
   WEBHOOK_REPLAY_TOLERANCE_SECONDS?: string;
   AUTO_OK_MEMBERS?: string;
+  SHELVE_ALLOWED_MEMBERS?: string;
   AUTO_MODE?: string;
   AUTO_DAILY_LIMIT?: string;
   AUTO_LEASE_MINUTES?: string;
@@ -129,6 +130,8 @@ export interface JobRow {
   lease_expires_at: string | null;
   block_reason: string | null;
   block_waiting_on: string | null;
+  shelved_at?: string | null;
+  shelved_reason?: string | null;
   result_text: string | null;
   result_links: string | null;
   result_revisions: number;
@@ -172,6 +175,8 @@ export interface JobView {
   lease_expires_at: string | null;
   block_reason: string | null;
   block_waiting_on: string | null;
+  shelved_at?: string | null;
+  shelved_reason?: string | null;
   result_text: string | null;
   result_links: string[] | null;
   result_revisions: number;

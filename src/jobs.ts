@@ -110,6 +110,19 @@ export function canMemberSetAutoOk(actor: Pick<Member, "id" | "roles">, env: Env
   return allowedMembers.includes(actor.id);
 }
 
+export function canMemberShelve(actor: Pick<Member, "id" | "roles">, env: Env): boolean {
+  const raw = env.SHELVE_ALLOWED_MEMBERS?.trim() ?? "";
+  if (raw.length === 0) {
+    // Fail-closed: if SHELVE_ALLOWED_MEMBERS is unset or empty, nobody may shelve/unshelve
+    return false;
+  }
+  const allowedMembers = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  return allowedMembers.includes(actor.id);
+}
+
 export function isAutoModeEnabled(env: Env): boolean {
   return env.AUTO_MODE?.trim().toLowerCase() === "on";
 }
@@ -155,6 +168,8 @@ export function formatJobRow(row: JobRow, etaHistory?: EtaHistoryEntry[]): JobVi
     lease_expires_at: row.lease_expires_at,
     block_reason: row.block_reason,
     block_waiting_on: row.block_waiting_on,
+    shelved_at: row.shelved_at ?? null,
+    shelved_reason: row.shelved_reason ?? null,
     result_text: row.result_text,
     result_links: row.result_links !== null ? safeJsonParseStringArray(row.result_links) : null,
     result_revisions: row.result_revisions,
@@ -603,6 +618,22 @@ export async function startTask(
   const isSelfRenewal = job.status === "in_progress" && job.claimed_by === actor.id;
 
   if (via === "auto") {
+    if (job.shelved_at) {
+      await buildAuditEventStatement(db, {
+        jobId: job.id,
+        actor: actor.id,
+        action: "auto_claim_rejected",
+        payload: { via: "auto", reason: "shelved" },
+        at: now,
+      }).run();
+      throw new HubError(
+        "FORBIDDEN",
+        `Job '${job.id}' is shelved and skipped by unattended auto-claim`,
+        403,
+        { job_id: job.id, shelved: true },
+      );
+    }
+
     if (!job.auto_ok) {
       throw new HubError(
         "FORBIDDEN",
@@ -655,7 +686,8 @@ export async function startTask(
   // - Claim if queued or acknowledged
   // - Renew lease if already held by the same member in in_progress (preserve claimed_at)
   // - Take over if in_progress or blocked with an expired lease (or NULL claimed_by/lease_expires_at), refreshing claimed_at and clearing block fields
-  const [updateRes] = await db.batch([
+  const wasShelved = Boolean(job.shelved_at);
+  const startStatements: D1PreparedStatement[] = [
     db
       .prepare(
         `UPDATE jobs
@@ -668,6 +700,8 @@ export async function startTask(
              lease_expires_at = ?,
              block_reason = NULL,
              block_waiting_on = NULL,
+             shelved_at = NULL,
+             shelved_reason = NULL,
              milestone = COALESCE(?, milestone),
              updated_at = ?
          WHERE id = ?
@@ -697,7 +731,25 @@ export async function startTask(
       },
       true,
     ),
-  ]);
+  ];
+
+  if (wasShelved) {
+    startStatements.push(
+      buildAuditEventStatement(
+        db,
+        {
+          jobId: job.id,
+          actor: actor.id,
+          action: "unshelve",
+          payload: { shelved: false, via, reason: "manual_claim" },
+          at: now,
+        },
+        true,
+      ),
+    );
+  }
+
+  const [updateRes] = await db.batch(startStatements);
 
   if ((updateRes?.meta.changes ?? 0) === 0) {
     const current = await getJobRowOrThrow(db, job.id);
@@ -739,9 +791,37 @@ export async function updateTaskProgress(
   if (!isNonEmptyString(input.job_id)) {
     throw new HubError("INVALID_INPUT", "'job_id' is required");
   }
+  const hasShelvedParam = input.shelved !== undefined && input.shelved !== null;
+  const hasShelvedReasonParam =
+    input.shelved_reason !== undefined && input.shelved_reason !== null;
+  if (hasShelvedParam && typeof input.shelved !== "boolean") {
+    throw new HubError("INVALID_INPUT", "'shelved' must be a boolean");
+  }
+  const shelvedReasonInput = parseOptionalString(input.shelved_reason, "shelved_reason");
+  if (hasShelvedReasonParam && !hasShelvedParam) {
+    throw new HubError("INVALID_INPUT", "'shelved' (true/false) is required when setting 'shelved_reason'");
+  }
+  if (hasShelvedParam && !canMemberShelve(actor, env)) {
+    throw new HubError(
+      "FORBIDDEN",
+      `Member '${actor.id}' is not authorized to shelve or unshelve tasks`,
+      403,
+      { member_id: actor.id },
+    );
+  }
+
   const job = await getJobRowOrThrow(db, input.job_id);
 
-  if (!isMemberAddressed(job, actor) && job.claimed_by !== actor.id) {
+  // Authorized shelvers may shelve/unshelve any open job; otherwise require addressee or claim holder
+  const isPureShelveOp =
+    hasShelvedParam &&
+    input.current_step === undefined &&
+    input.eta === undefined &&
+    input.block_reason === undefined &&
+    input.block_waiting_on === undefined &&
+    input.unblock === undefined;
+
+  if (!isPureShelveOp && !isMemberAddressed(job, actor) && job.claimed_by !== actor.id) {
     throw new HubError(
       "FORBIDDEN",
       `Job '${job.id}' is not addressed to member '${actor.id}'`,
@@ -759,8 +839,10 @@ export async function updateTaskProgress(
 
   const now = nowIso();
 
-  // Active lease holder check: during an active lease (in_progress or blocked), only claimed_by may modify
-  assertLeaseHolder(job, actor, now);
+  // Active lease holder check: during an active lease (in_progress or blocked), only claimed_by may modify (except authorized pure shelve/unshelve)
+  if (!isPureShelveOp) {
+    assertLeaseHolder(job, actor, now);
+  }
 
   const blockReason = parseOptionalString(input.block_reason, "block_reason");
   const blockWaitingOn = parseOptionalString(input.block_waiting_on, "block_waiting_on");
@@ -833,6 +915,20 @@ export async function updateTaskProgress(
     nextLeaseExpiresAt = renewedExpiry;
   }
 
+  let nextShelvedAt: string | null = job.shelved_at ?? null;
+  let nextShelvedReason: string | null = job.shelved_reason ?? null;
+  if (hasShelvedParam) {
+    if (input.shelved === true) {
+      nextShelvedAt = now;
+      nextShelvedReason = shelvedReasonInput;
+      action = "shelve";
+    } else {
+      nextShelvedAt = null;
+      nextShelvedReason = null;
+      action = "unshelve";
+    }
+  }
+
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
@@ -843,6 +939,8 @@ export async function updateTaskProgress(
              milestone = COALESCE(?, milestone),
              block_reason = ?,
              block_waiting_on = ?,
+             shelved_at = ?,
+             shelved_reason = ?,
              claimed_by = ?,
              claimed_at = ?,
              lease_expires_at = ?,
@@ -850,13 +948,16 @@ export async function updateTaskProgress(
          WHERE id = ?
            AND status = ?
            AND claimed_by IS ?
-           AND NOT (
-             status IN ('in_progress', 'blocked')
-             AND claimed_by IS NOT NULL
-             AND claimed_by != ''
-             AND claimed_by != ?
-             AND lease_expires_at IS NOT NULL
-             AND lease_expires_at > ?
+           AND (
+             ? = 1
+             OR NOT (
+               status IN ('in_progress', 'blocked')
+               AND claimed_by IS NOT NULL
+               AND claimed_by != ''
+               AND claimed_by != ?
+               AND lease_expires_at IS NOT NULL
+               AND lease_expires_at > ?
+             )
            )`,
       )
       .bind(
@@ -866,6 +967,8 @@ export async function updateTaskProgress(
         milestone,
         nextBlockReason,
         nextBlockWaitingOn,
+        nextShelvedAt,
+        nextShelvedReason,
         nextClaimedBy,
         nextClaimedAt,
         nextLeaseExpiresAt,
@@ -873,6 +976,7 @@ export async function updateTaskProgress(
         job.id,
         job.status,
         job.claimed_by,
+        isPureShelveOp ? 1 : 0,
         actor.id,
         now,
       ),
@@ -908,6 +1012,9 @@ export async function updateTaskProgress(
           eta_reason: etaReason,
           block_reason: blockReason,
           block_waiting_on: blockWaitingOn,
+          ...(hasShelvedParam
+            ? { shelved: input.shelved === true, shelved_at: nextShelvedAt }
+            : {}),
           milestone,
           lease_expires_at: nextLeaseExpiresAt,
         },

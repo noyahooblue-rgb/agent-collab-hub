@@ -41,6 +41,7 @@ export const PUBLIC_JOB_COLUMNS = [
   "lease_expires_at",
   "block_reason",
   "block_waiting_on",
+  "shelved_at",
   "closed_at",
   "closed_by",
   "closed_via",
@@ -69,6 +70,7 @@ export interface PublicJobRow {
   lease_expires_at: string | null;
   block_reason: string | null;
   block_waiting_on: string | null;
+  shelved_at: string | null;
   closed_at: string | null;
   closed_by: string | null;
   closed_via: string | null;
@@ -139,6 +141,7 @@ export interface BoardTaskCard {
   waiting_hours: number;
   block_reason: string | null;
   block_waiting_on: string | null;
+  shelved_at: string | null;
   created_at: string;
   updated_at: string;
   alerts: MergedJobAlert | null;
@@ -401,7 +404,14 @@ export function hoursBetween(earlierIso: string, laterIso: string): number {
 export function computeBoardColor(
   job: Pick<
     PublicJobRow,
-    "status" | "claimed_by" | "lease_expires_at" | "eta" | "updated_at" | "type" | "block_waiting_on"
+    | "status"
+    | "claimed_by"
+    | "lease_expires_at"
+    | "eta"
+    | "updated_at"
+    | "type"
+    | "block_waiting_on"
+    | "shelved_at"
   >,
   mergedAlert: MergedJobAlert | null,
   now: string,
@@ -410,6 +420,9 @@ export function computeBoardColor(
   ownerTargets: readonly string[] = [],
 ): BoardColor {
   if (job.status === "done") return "green";
+
+  // Shelved jobs never light red ("pink")
+  if (job.shelved_at) return "orange";
 
   // Noise reduction: delivery, receipt, and notice never light red ("pink")
   if (isQuietNonAlertType(job.type)) {
@@ -838,6 +851,7 @@ export async function buildBoardData(
       waiting_hours: hoursBetween(job.updated_at, now),
       block_reason: job.block_reason,
       block_waiting_on: job.block_waiting_on,
+      shelved_at: job.shelved_at ?? null,
       created_at: job.created_at,
       updated_at: job.updated_at,
       alerts: mergedAlert,

@@ -173,6 +173,7 @@ export function evaluatePatrolAlerts(
       continue;
     }
     if (job.status === "done") continue;
+    if (job.shelved_at) continue;
 
     const jobMeta = {
       project: job.project,
