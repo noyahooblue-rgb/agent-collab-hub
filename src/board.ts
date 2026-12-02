@@ -223,8 +223,27 @@ const ALERT_SEVERITY_ORDER: readonly PatrolCategory[] = [
   "queue_held",
 ];
 
-export const UNCLASSIFIED_PROJECT = "未归类项目";
-export const UNCLASSIFIED_MILESTONE = "未归类";
+export const UNCLASSIFIED_PROJECT = "其他";
+export const UNCLASSIFIED_MILESTONE = "";
+
+const QUIET_NON_ALERT_TYPES = new Set<JobType>(["delivery", "receipt", "notice"]);
+
+export function isQuietNonAlertType(type: JobType): boolean {
+  return QUIET_NON_ALERT_TYPES.has(type);
+}
+
+export function isWaitingOnPrereqJob(
+  job: Pick<PublicJobRow, "status" | "block_waiting_on">,
+  approvalTargets: readonly string[] = [],
+  ownerTargets: readonly string[] = [],
+): boolean {
+  if (job.status !== "blocked") return false;
+  const waitingOn = job.block_waiting_on?.trim();
+  if (!waitingOn) return false;
+  const lower = waitingOn.toLowerCase();
+  if (approvalTargets.includes(lower) || ownerTargets.includes(lower)) return false;
+  return true;
+}
 
 function severityRank(category: PatrolCategory): number {
   const idx = ALERT_SEVERITY_ORDER.indexOf(category);
@@ -382,13 +401,26 @@ export function hoursBetween(earlierIso: string, laterIso: string): number {
 export function computeBoardColor(
   job: Pick<
     PublicJobRow,
-    "status" | "claimed_by" | "lease_expires_at" | "eta" | "updated_at" | "type"
+    "status" | "claimed_by" | "lease_expires_at" | "eta" | "updated_at" | "type" | "block_waiting_on"
   >,
   mergedAlert: MergedJobAlert | null,
   now: string,
   queueHeldMinutes: number,
+  approvalTargets: readonly string[] = [],
+  ownerTargets: readonly string[] = [],
 ): BoardColor {
   if (job.status === "done") return "green";
+
+  // Noise reduction: delivery, receipt, and notice never light red ("pink")
+  if (isQuietNonAlertType(job.type)) {
+    return job.status === "in_progress" ? "blue" : "orange";
+  }
+
+  // Waiting on prerequisite: blocked with non-empty block_waiting_on (non-owner/non-approval) does not light red
+  if (isWaitingOnPrereqJob(job, approvalTargets, ownerTargets)) {
+    return "orange";
+  }
+
   if (job.status === "blocked" || job.status === "failed") return "pink";
 
   const leaseExpired =
@@ -411,7 +443,7 @@ export function computeBoardColor(
   const waitingMins = (Date.parse(now) - Date.parse(job.updated_at)) / 60_000;
   if (
     (job.status === "queued" || job.status === "acknowledged") &&
-    job.type !== "ruling_request" &&
+    (job.type === "task" || job.type === "ruling_request") &&
     waitingMins >= queueHeldMinutes
   ) {
     return "pink";
@@ -553,8 +585,18 @@ function buildProjectAggregations(
   for (const [projectName, mMap] of byProject.entries()) {
     const versions: BoardVersionPill[] = [];
     let earliestOpenEta: string | null = null;
+    let totalDoneAll = 0;
+    let totalCountAll = 0;
 
     for (const [mName, bucket] of mMap.entries()) {
+      totalDoneAll += bucket.done;
+      totalCountAll += bucket.total;
+      if (bucket.minOpenEtaDate && (!earliestOpenEta || bucket.minOpenEtaDate < earliestOpenEta)) {
+        earliestOpenEta = bucket.minOpenEtaDate;
+      }
+      // Omit empty/unnamed milestone from milestone pills (no "未归类" pill)
+      if (!mName) continue;
+
       let status: MilestoneStatus = "planned";
       if (bucket.total > 0 && bucket.done === bucket.total) {
         status = "released";
@@ -568,14 +610,9 @@ function buildProjectAggregations(
         done: bucket.done,
         total: bucket.total,
       });
-      if (bucket.minOpenEtaDate && (!earliestOpenEta || bucket.minOpenEtaDate < earliestOpenEta)) {
-        earliestOpenEta = bucket.minOpenEtaDate;
-      }
     }
 
     versions.sort((a, b) => {
-      if (a.name === UNCLASSIFIED_MILESTONE && b.name !== UNCLASSIFIED_MILESTONE) return 1;
-      if (b.name === UNCLASSIFIED_MILESTONE && a.name !== UNCLASSIFIED_MILESTONE) return -1;
       return (a.target_date ?? "9999-99-99").localeCompare(b.target_date ?? "9999-99-99");
     });
 
@@ -590,7 +627,7 @@ function buildProjectAggregations(
       currentMilestone: activeVersion?.name ?? null,
       progress: activeVersion
         ? { done: activeVersion.done, total: activeVersion.total }
-        : { done: 0, total: 0 },
+        : { done: totalDoneAll, total: totalCountAll },
       nextDeliveryDate: earliestOpenEta ?? activeVersion?.target_date ?? null,
     });
   }
@@ -628,8 +665,8 @@ export async function buildBoardData(
           .bind(windowStartIso)
           .all<PublicJobRow>()
       : Promise.resolve({ results: [] as PublicJobRow[] }),
-    env.DB.prepare("SELECT id, display_name FROM members").all<
-      Pick<MemberRow, "id" | "display_name">
+    env.DB.prepare("SELECT id, display_name, roles FROM members").all<
+      Pick<MemberRow, "id" | "display_name" | "roles">
     >(),
     env.DB.prepare(
       `SELECT entity_key, category, state, priority, summary, notified_at, first_detected_at, last_seen_at, resolved_at
@@ -662,6 +699,8 @@ export async function buildBoardData(
 
   const memberDisplayMap = new Map<string, string>();
   for (const m of membersRes.results ?? []) {
+    const roles = safeJsonParseStringArray(m.roles).map((r) => r.toLowerCase());
+    if (roles.length > 0 && roles.every((r) => r === "viewer")) continue;
     memberDisplayMap.set(m.id, m.display_name || m.id);
   }
 
@@ -734,7 +773,13 @@ export async function buildBoardData(
     const projectName = job.project?.trim() || UNCLASSIFIED_PROJECT;
     const milestoneName = job.milestone?.trim() || UNCLASSIFIED_MILESTONE;
     const mergedAlert = mergedAlerts.byJob.get(job.id) ?? null;
-    const boardColor = computeBoardColor(job, mergedAlert, now, config.queueHeldMinutes);
+    const boardColor = computeBoardColor(
+      job,
+      mergedAlert,
+      now,
+      config.queueHeldMinutes,
+      config.approvalTargets,
+    );
 
     if (filters.project && projectName !== filters.project) continue;
     if (filters.milestone && milestoneName !== filters.milestone) continue;

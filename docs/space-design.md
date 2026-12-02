@@ -106,7 +106,7 @@ v1 刻意不做：在空间里写单、改状态、审批（只持只读查看�
 12. “等你” = 未结单中 `to_member` 或 `block_waiting_on` 命中 `SPACE_OWNER_TARGETS`。发给按需成员的 `ruling_request` 归“等你叫”。
 13. 按需成员 `M` 的“等你叫” = 未结单且不在“等你”里，满足其一：`to_member = M` 且 `queued`/`acknowledged`；`claimed_by = M` 且 `in_progress` 且租约已断；`blocked` 且 `block_waiting_on = M`。
 14. `lease_state`：剩余 `<= SPACE_LEASE_EXPIRING_MINUTES`（默认 5）为 `expiring`，已过或为空为 `expired`，其余为 `ok`。
-15. `done_7d` = `type = 'task'`、`status = 'done'`、`closed_at` 在 7 天内、`COALESCE(claimed_by, to_member) = M`（只算 `task`，回执、通知、交付单均不计入）。
+15. `done_7d` = `type = 'task'`、`status = 'done'`、`closed_at` 在 7 天内、按实际关单人 `COALESCE(closed_by, claimed_by, to_member) = M` 统计（回复关单即 `closed_via` 非空时同样计入实际关单人 `closed_by` 名下；回执、通知、交付单均不计入）。
 16. 项目页复用 `board.json?lite=1`，与白板共享前端缓存；更早的已完成单用现有 `days_before`（上限 30）加载，不新增 `window_days` 参数。
 17. `task/:id` 的 `thread[]` 用 `WITH RECURSIVE` 取整棵回复树（祖先 + 后代，限深 20），仅返回公开摘要与标题。
 18. 卡片摘要含 `type` 字段；筛选/搜索支持按类型过滤（例如只看 `ruling`），替代旧“裁定索引”；“今天”区块替代旧“每日简报”；成员唤醒方式不上空间。

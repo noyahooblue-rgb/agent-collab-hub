@@ -178,7 +178,13 @@ describe("agent-collab-hub Space v1 API (auth, privacy, rows_read, business rule
         -- 9. Done 10 days ago (type='task', claimed_by='xiaoman') -> outside 7d window, must NOT count in done_7d
         ('spc00009', '十天前的历史任务', 'CANARY_DETAILS_991', '[]', 'done', '星图', 'v1.0', 'zhixia', 'xiaoman', 'task', NULL, 'normal', 0, NULL, 0, NULL, 'xiaoman', '${tenDaysAgoIso}', NULL, NULL, NULL, NULL, NULL, '${tenDaysAgoIso}', 'xiaoman', 'manual', NULL, NULL, '${tenDaysAgoIso}', '${tenDaysAgoIso}'),
         -- 10. Recent reply whose root (spc00009) is 10 days old (outside default days_before=2 window): orphan reply test!
-        ('spc00010', '对旧根单的近期补充', 'CANARY_DETAILS_991', '[]', 'done', '星图', 'v1.0', 'xiaoman', 'zhixia', 'notice', 'spc00009', 'normal', 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '${recentIso}', 'xiaoman', 'manual', NULL, NULL, '${recentIso}', '${recentIso}');
+        ('spc00010', '对旧根单的近期补充', 'CANARY_DETAILS_991', '[]', 'done', '星图', 'v1.0', 'xiaoman', 'zhixia', 'notice', 'spc00009', 'normal', 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '${recentIso}', 'xiaoman', 'manual', NULL, NULL, '${recentIso}', '${recentIso}'),
+        -- 11. Reply-closed task assigned to xiaoman but closed_by='zhixia' via closed_via -> counts toward zhixia.done_7d!
+        ('spc00011', '回复关单计入实际关单人', 'CANARY_DETAILS_991', '[]', 'done', '星图', 'v1.1', 'azhan', 'xiaoman', 'task', NULL, 'normal', 0, NULL, 0, NULL, 'xiaoman', '${twoHoursAgoIso}', NULL, NULL, NULL, NULL, NULL, '${recentIso}', 'zhixia', 'rep00011', NULL, NULL, '${twoHoursAgoIso}', '${recentIso}'),
+        -- 12. Queued notice addressed to on-demand 'azhan' -> must NOT appear in waiting_on_call or red-light alerts
+        ('spc00012', '普通通知不计入等你叫', 'CANARY_DETAILS_991', '[]', 'queued', '星图', 'v1.1', 'xiaoman', 'azhan', 'notice', NULL, 'normal', 0, NULL, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '${twoHoursAgoIso}', '${twoHoursAgoIso}'),
+        -- 13. Waiting-on-prereq blocked task -> must NOT light red (pink), counted in waiting_prereq_count
+        ('spc00013', '等前置合并的单', 'CANARY_DETAILS_991', '[]', 'blocked', NULL, NULL, 'xiaoman', 'xiaoman', 'task', NULL, 'normal', 0, NULL, 0, NULL, 'xiaoman', '${twoHoursAgoIso}', '${okLease}', '等前置任务完成', '前置任务A', NULL, NULL, NULL, NULL, NULL, NULL, NULL, '${twoHoursAgoIso}', '${twoHoursAgoIso}');
 
       INSERT INTO eta_history (job_id, eta, reason, changed_at, changed_by) VALUES
         ('spc00001', '${todayEta}', 'CANARY_ETA_REASON_997', '${recentIso}', 'xiaoman');
@@ -384,10 +390,26 @@ describe("agent-collab-hub Space v1 API (auth, privacy, rows_read, business rule
     expect(nowData.system.webhook_ok).toBe(false);
     expect(nowData.system.auto_mode).toBe("off");
 
-    // Verify members.json
+    // Verify members.json: pure viewer accounts excluded server-side!
     const membersData = JSON.parse(membersText) as SpaceMembersResponse;
+    expect(membersData.members.some((m) => m.id === "space_viewer")).toBe(false);
+    expect(membersData.members.some((m) => m.id === "paused_viewer")).toBe(false);
+    expect(membersData.members.some((m) => m.id === "disabled_viewer")).toBe(false);
+
     const xiaoman = membersData.members.find((m) => m.id === "xiaoman")!;
-    expect(xiaoman.done_7d).toBe(1); // Only spc00007 (type='task', closed today); excludes delivery spc00008 & 10d-old spc00009
+    expect(xiaoman.done_7d).toBe(1); // Only spc00007 (closed_by='xiaoman'); excludes delivery spc00008, 10d-old spc00009, and spc00011 (closed_by='zhixia')
+    const zhixia = membersData.members.find((m) => m.id === "zhixia")!;
+    expect(zhixia.done_7d).toBe(1); // spc00011 closed_by='zhixia' via closed_via='rep00011'
+
+    // Verify waiting_prereq_count & no-project -> "其他"
+    expect(nowData.waiting_prereq_count).toBe(1);
+    const prereqCardOnBoard = JSON.parse(boardText).projects
+      .find((p: { name: string }) => p.name === "其他")
+      ?.tasks.find((t: { job_id: string }) => t.job_id === "spc00013");
+    expect(prereqCardOnBoard).toBeDefined();
+    expect(prereqCardOnBoard.board_color).toBe("orange");
+    expect(prereqCardOnBoard.overdue_hours).toBe(0);
+    expect(prereqCardOnBoard.milestone).toBe("");
     expect(xiaoman.last_active_at).toBeTruthy();
     expect(xiaoman.current_claims.find((c) => c.job_id === "spc00001")?.lease_state).toBe(
       "expiring",

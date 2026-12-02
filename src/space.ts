@@ -4,6 +4,8 @@ import {
   computeOverdueHours,
   formatLocalDate,
   hoursBetween,
+  isQuietNonAlertType,
+  isWaitingOnPrereqJob,
   mergeActivePatrolAlerts,
   OPEN_JOB_STATUSES_SQL,
   PUBLIC_JOB_COLUMNS,
@@ -91,6 +93,7 @@ export interface SpaceNowResponse {
     jobs: SpaceJobAlert[];
     system: SystemPatrolAlert[];
   };
+  waiting_prereq_count: number;
   projects: SpaceProjectSnapshot[];
   today_summary: {
     done: SpaceCardSummary[];
@@ -253,10 +256,19 @@ function toCardSummary(
   mergedAlert: MergedJobAlert | null,
   now: string,
   queueHeldMinutes: number,
+  approvalTargets: readonly string[] = [],
+  ownerTargets: readonly string[] = [],
 ): SpaceCardSummary {
   const projectName = job.project?.trim() || UNCLASSIFIED_PROJECT;
   const milestoneName = job.milestone?.trim() || UNCLASSIFIED_MILESTONE;
-  const boardColor = computeBoardColor(job, mergedAlert, now, queueHeldMinutes);
+  const boardColor = computeBoardColor(
+    job,
+    mergedAlert,
+    now,
+    queueHeldMinutes,
+    approvalTargets,
+    ownerTargets,
+  );
   const assigneeId = job.claimed_by ?? job.to_member ?? job.to_role ?? "未指派";
   const assigneeDisplay = memberDisplayMap.get(assigneeId) ?? assigneeId;
   const steps = job.steps ? safeJsonParseStringArray(job.steps) : [];
@@ -392,12 +404,14 @@ export async function buildSpaceNowWithMeta(
     return a.updated_at.localeCompare(b.updated_at);
   });
 
-  // Waiting on call: on-demand members (excluding jobs already in waiting_on_owner)
+  // Waiting on call: on-demand members (excluding jobs in waiting_on_owner, quiet types, and waiting-on-prereq)
   const waitingOnCall: SpaceWaitingOnCallGroup[] = [];
   for (const memberId of spaceConfig.onDemandMembers) {
     const items: SpaceCardSummary[] = [];
     for (const job of openJobs) {
       if (waitingOnOwnerIds.has(job.id)) continue;
+      if (isQuietNonAlertType(job.type)) continue;
+      if (isWaitingOnPrereqJob(job, patrolConfig.approvalTargets, spaceConfig.ownerTargets)) continue;
       const toLower = job.to_member?.trim().toLowerCase() ?? "";
       const claimedLower = job.claimed_by?.trim().toLowerCase() ?? "";
       const waitLower = job.block_waiting_on?.trim().toLowerCase() ?? "";
@@ -418,6 +432,8 @@ export async function buildSpaceNowWithMeta(
             mergedAlerts.byJob.get(job.id) ?? null,
             now,
             patrolConfig.queueHeldMinutes,
+            patrolConfig.approvalTargets,
+            spaceConfig.ownerTargets,
           ),
         );
       }
@@ -586,18 +602,33 @@ export async function buildSpaceNowWithMeta(
     });
   }
 
-  const enrichedJobAlerts: SpaceJobAlert[] = mergedAlerts.jobs.map((alert) => {
-    const openJob = openJobById.get(alert.job_id);
-    return {
-      ...alert,
-      ...(openJob
-        ? {
-            title: openJob.title,
-            project: openJob.project?.trim() || UNCLASSIFIED_PROJECT,
-          }
-        : {}),
-    };
-  });
+  const waitingPrereqIds = new Set<string>();
+  for (const job of openJobs) {
+    if (isWaitingOnPrereqJob(job, patrolConfig.approvalTargets, spaceConfig.ownerTargets)) {
+      waitingPrereqIds.add(job.id);
+    }
+  }
+
+  const enrichedJobAlerts: SpaceJobAlert[] = mergedAlerts.jobs
+    .filter((alert) => {
+      const openJob = openJobById.get(alert.job_id);
+      if (!openJob) return true;
+      if (isQuietNonAlertType(openJob.type)) return false;
+      if (waitingPrereqIds.has(openJob.id)) return false;
+      return true;
+    })
+    .map((alert) => {
+      const openJob = openJobById.get(alert.job_id);
+      return {
+        ...alert,
+        ...(openJob
+          ? {
+              title: openJob.title,
+              project: openJob.project?.trim() || UNCLASSIFIED_PROJECT,
+            }
+          : {}),
+      };
+    });
 
   const data: SpaceNowResponse = {
     contract_version: "space-v1",
@@ -610,6 +641,7 @@ export async function buildSpaceNowWithMeta(
       jobs: enrichedJobAlerts,
       system: mergedAlerts.system,
     },
+    waiting_prereq_count: waitingPrereqIds.size,
     projects,
     today_summary: {
       done: todayDone,
@@ -646,7 +678,7 @@ export async function buildSpaceMembers(
       Pick<PublicJobRow, "id" | "title" | "project" | "status" | "claimed_by" | "lease_expires_at">
     >(),
     env.DB.prepare(
-      `SELECT COALESCE(claimed_by, to_member) AS member_id, COUNT(*) AS cnt
+      `SELECT COALESCE(closed_by, claimed_by, to_member) AS member_id, COUNT(*) AS cnt
        FROM jobs
        WHERE status = 'done' AND closed_at >= ? AND type = 'task'
        GROUP BY member_id`,
@@ -655,7 +687,11 @@ export async function buildSpaceMembers(
       .all<Done7dRow>(),
   ]);
 
-  const memberRows = membersRes.results ?? [];
+  // Server-side exclusion of pure viewer-only accounts from /api/space/members.json
+  const memberRows = (membersRes.results ?? []).filter((m) => {
+    const roles = safeJsonParseStringArray(m.roles).map((r) => r.toLowerCase());
+    return !(roles.length > 0 && roles.every((r) => r === "viewer"));
+  });
 
   // Per-member last_active_at using idx_audit_events_actor_at (1 index row per member)
   const lastActiveMap = new Map<string, string | null>();
@@ -724,6 +760,7 @@ export async function buildSpaceTaskDetail(
   }
 
   const patrolConfig = parsePatrolConfig(env);
+  const spaceConfig = parseSpaceConfig(env);
 
   const jobRow = await env.DB.prepare(
     `SELECT ${PUBLIC_JOB_COLUMNS} FROM jobs WHERE id = ? LIMIT 1`,
@@ -809,6 +846,8 @@ export async function buildSpaceTaskDetail(
     jobAlert,
     now,
     patrolConfig.queueHeldMinutes,
+    patrolConfig.approvalTargets,
+    spaceConfig.ownerTargets,
   );
   const steps = jobRow.steps ? safeJsonParseStringArray(jobRow.steps) : [];
 

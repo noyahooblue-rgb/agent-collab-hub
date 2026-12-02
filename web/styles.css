@@ -18,6 +18,7 @@
   --tRed: #D70015;
   --bar: rgba(249, 249, 249, .94);
   --chev: #C4C4C7;
+  --terracotta: #C84B31;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -39,6 +40,7 @@
     --tRed: #FF6961;
     --bar: rgba(22, 22, 22, .94);
     --chev: #636366;
+    --terracotta: #E05A47;
   }
 }
 
@@ -1192,7 +1194,61 @@ button {
 }
 
 .canvas-day-col.is-today {
-  color: var(--tRed);
+  color: var(--terracotta);
+  border-left: 2px solid var(--terracotta);
+  background: rgba(200, 75, 49, .06);
+}
+
+.today-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--terracotta);
+}
+
+.c-terracotta {
+  color: var(--terracotta);
+  font-weight: 600;
+}
+
+.canvas-lane-block {
+  border-bottom: .5px solid var(--sep);
+}
+
+.canvas-lane-block:last-child {
+  border-bottom: 0;
+}
+
+.lane-pills-row {
+  padding: 8px 12px;
+  background: var(--bg);
+  border-bottom: .5px solid var(--sep);
+}
+
+.pill-xs {
+  font-size: 12px;
+  padding: 3px 9px;
+  min-height: 26px;
+}
+
+.lane-title {
+  font-size: 15px;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.lane-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lane-sum-line {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--l2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .canvas-cell {
@@ -1205,7 +1261,8 @@ button {
 }
 
 .canvas-cell.is-today {
-  border-left: 2px solid var(--red);
+  border-left: 2px solid var(--terracotta);
+  background: rgba(200, 75, 49, .03);
 }
 
 .canvas-card {
@@ -1223,6 +1280,7 @@ button {
 .canvas-card.blue { border-left-color: var(--blue); }
 .canvas-card.orange { border-left-color: var(--orange); }
 .canvas-card.pink { border-left-color: var(--red); }
+.canvas-card.prereq { border-left-color: var(--gray); }
 
 .canvas-card-title {
   font-weight: 600;

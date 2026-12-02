@@ -230,10 +230,10 @@ export function evaluatePatrolAlerts(
       });
     }
 
-    // 3. queue_held: queued or acknowledged waiting longer than threshold (non-ruling_request)
+    // 3. queue_held: queued or acknowledged waiting longer than threshold (task only; delivery/receipt/notice never red-light)
     if (
       (job.status === "queued" || job.status === "acknowledged") &&
-      job.type !== "ruling_request" &&
+      job.type === "task" &&
       waitingMins >= config.queueHeldMinutes
     ) {
       const target = job.to_member ?? job.to_role ?? "unassigned";

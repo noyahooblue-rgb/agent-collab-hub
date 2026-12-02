@@ -761,13 +761,15 @@ export function renderDetailSheetContent(detail) {
   const textCls = isShelvedTask(t) || isPrereqTask(t) ? "c-l2" : colorToTextClass(t.board_color);
 
   let statusLineText = statusLabel(t.status);
-  if (t.status === "blocked") {
+  if (isPrereqTask(t)) {
+    statusLineText = `等前置：${prereqDisplay(t)}`;
+  } else if (t.status === "blocked") {
     statusLineText = `卡住 ${formatDurationZh(t.overdue_hours || t.waiting_hours)}`;
   } else if (t.board_color === "pink" && t.overdue_hours > 0) {
     statusLineText = `超时 ${formatDurationZh(t.overdue_hours)}`;
   }
 
-  const waitingSuffix = t.block_waiting_on ? `· 在等 ${t.block_waiting_on}` : "";
+  const waitingSuffix = !isPrereqTask(t) && t.block_waiting_on ? `· 在等 ${t.block_waiting_on}` : "";
   const stepPct =
     t.steps_total > 0 ? Math.min(100, Math.round((t.current_step / t.steps_total) * 100)) : 0;
 
@@ -1005,23 +1007,29 @@ export function renderBoardView(boardData, state) {
       ${dates
         .map((d) => {
           const list = byDate.get(d) || [];
-          const label = d === today ? `${formatMonthDay(d, tz)} · 今天` : formatMonthDay(d, tz);
+          const isToday = d === today;
+          const label = isToday ? `${formatMonthDay(d, tz)} · 今天` : formatMonthDay(d, tz);
           return `
             <div>
-              <p class="gh">${esc(label)} · ${list.length}</p>
+              <p class="gh ${isToday ? "c-terracotta" : ""}">${esc(label)} · ${list.length}</p>
               <div class="group">
                 ${list
-                  .map(
-                    (t) => `
-                  <button type="button" class="row ind row-click" data-open-task="${esc(t.job_id)}">
-                    <span class="dot ${colorToDotClass(t.board_color)}"></span>
-                    <span class="rb">
-                      <span class="rt">${esc(t.title)}</span>
-                      <span class="rs">${esc(normalizeProjectName(t.project))} · ${esc(t.assignee_display)} · ${esc(statusLabel(t.status))}</span>
-                    </span>
-                    ${CHEV_SVG}
-                  </button>`,
-                  )
+                  .map((t) => {
+                    const prereq = isPrereqTask(t);
+                    const dotCls = prereq ? "bg-gray" : colorToDotClass(t.board_color);
+                    const sub = prereq
+                      ? `${normalizeProjectName(t.project)} · 等前置：${prereqDisplay(t)}`
+                      : `${normalizeProjectName(t.project)} · ${t.assignee_display} · ${statusLabel(t.status)}`;
+                    return `
+                      <button type="button" class="row ind row-click" data-open-task="${esc(t.job_id)}">
+                        <span class="dot ${dotCls}"></span>
+                        <span class="rb">
+                          <span class="rt">${esc(t.title)}</span>
+                          <span class="rs">${esc(sub)}</span>
+                        </span>
+                        ${CHEV_SVG}
+                      </button>`;
+                  })
                   .join("")}
               </div>
             </div>
@@ -1031,7 +1039,7 @@ export function renderBoardView(boardData, state) {
     `;
   }
 
-  // Canvas view
+  // Canvas view: aligned with prototype (milestone pill chain top, 4-line left summary, terracotta "今天" line)
   return `
     ${header}
     <div class="board-canvas-scroll" aria-label="项目时间轴白板">
@@ -1040,7 +1048,10 @@ export function renderBoardView(boardData, state) {
           <div class="canvas-lane-col">项目泳道</div>
           ${days
             .map(
-              (d) => `<div class="canvas-day-col ${d === today ? "is-today" : ""}">${esc(d.slice(5))}${d === today ? "<div>今天</div>" : ""}</div>`,
+              (d) =>
+                `<div class="canvas-day-col ${d === today ? "is-today" : ""}">${esc(d.slice(5))}${
+                  d === today ? '<div class="today-tag">今天</div>' : ""
+                }</div>`,
             )
             .join("")}
         </div>
@@ -1057,29 +1068,81 @@ export function renderBoardView(boardData, state) {
               const arr = bucketByDay.get(col);
               if (arr) arr.push(t);
             }
+            const projName = normalizeProjectName(lane.name);
             const ms = normalizeMilestoneName(lane.current_milestone);
+            const namedVersions = (lane.versions || []).filter(
+              (v) => normalizeMilestoneName(v.name) !== null,
+            );
+            const inProgCount = (lane.tasks || []).filter((t) => t.status === "in_progress").length;
+
+            const pillsBar =
+              namedVersions.length > 0
+                ? `<div class="lane-pills-row">
+                    <div class="pills">
+                      ${namedVersions
+                        .map((v, idx) => {
+                          const cls =
+                            v.status === "released"
+                              ? "pill-released"
+                              : v.status === "in_progress"
+                                ? "pill-in_progress"
+                                : "pill-planned";
+                          const lbl =
+                            v.status === "released"
+                              ? `${v.name} 已发布`
+                              : v.status === "in_progress"
+                                ? `${v.name}${v.target_date ? ` 预计 ${formatMonthDay(v.target_date, tz)}` : " 进行中"}`
+                                : `${v.name} 规划中`;
+                          return `${idx > 0 ? '<span class="arrow" aria-hidden="true">→</span>' : ""}<span class="pill pill-xs ${cls}">${esc(lbl)}</span>`;
+                        })
+                        .join("")}
+                    </div>
+                  </div>`
+                : "";
+
+            // 4-line left summary: Line 1 = milestone (or project progress when no milestone), Line 2 = progress, Line 3 = next delivery, Line 4 = waiting on user
+            const line1 = ms ? `当前 ${ms}` : `进度 ${lane.progress.done}/${lane.progress.total}`;
+            const line2 = ms
+              ? `进度 ${lane.progress.done}/${lane.progress.total}`
+              : `${inProgCount} 张进行中`;
+            const line3 = `下个交付 ${lane.next_delivery_date ? formatMonthDay(lane.next_delivery_date, tz) : "未设定"}`;
+            const line4 = lane.waiting_on_user ? `等你：${lane.waiting_on_user}` : "等你：无";
+
             return `
-              <div class="canvas-lane-row" data-canvas-row="1">
-                <div class="canvas-lane-col">
-                  <div>${esc(normalizeProjectName(lane.name))}</div>
-                  <div class="rs">${esc(ms ? `${ms} · ` : "")}${lane.progress.done}/${lane.progress.total}</div>
+              <div class="canvas-lane-block">
+                ${pillsBar}
+                <div class="canvas-lane-row" data-canvas-row="1">
+                  <div class="canvas-lane-col">
+                    <div class="lane-title">${esc(projName)}</div>
+                    <div class="lane-summary">
+                      <div class="lane-sum-line">${esc(line1)}</div>
+                      <div class="lane-sum-line">${esc(line2)}</div>
+                      <div class="lane-sum-line">${esc(line3)}</div>
+                      <div class="lane-sum-line ${lane.waiting_on_user ? "c-tOrange" : ""}">${esc(line4)}</div>
+                    </div>
+                  </div>
+                  ${days
+                    .map(
+                      (d) => `
+                    <div class="canvas-cell ${d === today ? "is-today" : ""}">
+                      ${(bucketByDay.get(d) || [])
+                        .map((t) => {
+                          const prereq = isPrereqTask(t);
+                          const cardCls = prereq ? "prereq" : t.board_color;
+                          const sub = prereq
+                            ? `等前置：${prereqDisplay(t)}`
+                            : `${t.assignee_display} · ${statusLabel(t.status)}`;
+                          return `
+                            <button type="button" class="canvas-card ${esc(cardCls)}" data-open-task="${esc(t.job_id)}">
+                              <div class="canvas-card-title">${esc(t.title)}</div>
+                              <div class="canvas-card-sub">${esc(sub)}</div>
+                            </button>`;
+                        })
+                        .join("")}
+                    </div>`,
+                    )
+                    .join("")}
                 </div>
-                ${days
-                  .map(
-                    (d) => `
-                  <div class="canvas-cell ${d === today ? "is-today" : ""}">
-                    ${(bucketByDay.get(d) || [])
-                      .map(
-                        (t) => `
-                      <button type="button" class="canvas-card ${esc(t.board_color)}" data-open-task="${esc(t.job_id)}">
-                        <div class="canvas-card-title">${esc(t.title)}</div>
-                        <div class="canvas-card-sub">${esc(t.assignee_display)} · ${esc(statusLabel(t.status))}</div>
-                      </button>`,
-                      )
-                      .join("")}
-                  </div>`,
-                  )
-                  .join("")}
               </div>
             `;
           })
