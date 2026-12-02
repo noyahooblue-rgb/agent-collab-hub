@@ -157,7 +157,15 @@ export default {
       const authErr = await requireViewerAuth(request, env);
       if (authErr) return authErr;
 
-      const rawId = decodeURIComponent(pathname.slice("/api/space/task/".length));
+      let rawId: string;
+      try {
+        rawId = decodeURIComponent(pathname.slice("/api/space/task/".length));
+      } catch {
+        return json(
+          { error: "INVALID_INPUT", message: "Task id is not a valid percent-encoded value" },
+          400,
+        );
+      }
       try {
         const data = await buildSpaceTaskDetail(env, rawId);
         return json(data, 200);
