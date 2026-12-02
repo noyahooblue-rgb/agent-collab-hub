@@ -8,45 +8,54 @@ import {
   getSavedToken,
   saveToken,
 } from "./js/api.js";
-import { copyText, formatRelativeTime, typeLabel } from "./js/format.js";
+import {
+  copyText,
+  formatRelativeTime,
+  normalizeProjectName,
+  typeLabel,
+} from "./js/format.js";
 import {
   renderBoardView,
   renderDetailSheetContent,
   renderMembersView,
   renderNowView,
-  renderProjectsView,
+  renderProjectDetailView,
+  renderProjectsListView,
+  renderSearchResults,
 } from "./js/views.js";
 
-const FILTERS_STORAGE_KEY = "ach_space_filters_v1";
+const SEARCH_STORAGE_KEY = "ach_space_search_v2";
 const REFRESH_INTERVAL_MS = 60_000;
 const STALE_THRESHOLD_MS = 20 * 60_000;
 
-function loadSavedFilters() {
+function loadSavedSearch() {
   try {
-    const raw = localStorage.getItem(FILTERS_STORAGE_KEY);
+    const raw = localStorage.getItem(SEARCH_STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
+      const p = JSON.parse(raw);
       return {
-        project: typeof parsed.project === "string" ? parsed.project : "",
-        member: typeof parsed.member === "string" ? parsed.member : "",
-        type: typeof parsed.type === "string" ? parsed.type : "",
-        search: "",
+        query: "",
+        type: typeof p.type === "string" ? p.type : "",
+        project: typeof p.project === "string" ? p.project : "",
+        member: typeof p.member === "string" ? p.member : "",
+        showReceipts: Boolean(p.showReceipts),
       };
     }
   } catch {
     // ignore
   }
-  return { project: "", member: "", type: "", search: "" };
+  return { query: "", type: "", project: "", member: "", showReceipts: false };
 }
 
-function persistFilters(filters) {
+function persistSearch(s) {
   try {
     localStorage.setItem(
-      FILTERS_STORAGE_KEY,
+      SEARCH_STORAGE_KEY,
       JSON.stringify({
-        project: filters.project,
-        member: filters.member,
-        type: filters.type,
+        type: s.type,
+        project: s.project,
+        member: s.member,
+        showReceipts: s.showReceipts,
       }),
     );
   } catch {
@@ -59,15 +68,18 @@ const state = {
   activeTab: "now",
   boardMode: window.innerWidth >= 900 ? "canvas" : "agenda",
   daysBefore: 2,
+  projectScope: "active", // "active" | "all"
   selectedProject: null,
   selectedMilestone: null,
   expandOwner: false,
-  expandedCallMember: null,
-  filters: loadSavedFilters(),
+  expandDone: false,
+  searchOpen: false,
+  search: loadSavedSearch(),
   nowData: null,
   boardData: null,
   membersData: null,
   lastSuccessAt: 0,
+  isStale: false,
   isRefreshing: false,
   refreshTimerId: null,
   freshnessTimerId: null,
@@ -81,25 +93,29 @@ const els = {
   loginError: document.getElementById("login-error"),
   loginSubmit: document.getElementById("login-submit"),
   appShell: document.getElementById("app-shell"),
-  freshnessLabel: document.getElementById("freshness-label"),
-  staleBanner: document.getElementById("stale-banner"),
-  btnFilterToggle: document.getElementById("btn-filter-toggle"),
-  filterBadge: document.getElementById("filter-badge"),
-  filterPanel: document.getElementById("filter-panel"),
-  filterSearch: document.getElementById("filter-search"),
-  filterProject: document.getElementById("filter-project"),
-  filterMember: document.getElementById("filter-member"),
-  filterType: document.getElementById("filter-type"),
-  btnFilterClear: document.getElementById("btn-filter-clear"),
-  btnRefresh: document.getElementById("btn-refresh"),
-  btnStaleRefresh: document.getElementById("btn-stale-refresh"),
-  btnLogout: document.getElementById("btn-logout"),
+  navRow: document.getElementById("nav-row"),
+  btnNavBack: document.getElementById("btn-nav-back"),
+  navBackLabel: document.getElementById("nav-back-label"),
+  btnOpenSearch: document.getElementById("btn-open-search"),
+  btnMoreMenu: document.getElementById("btn-more-menu"),
+  moreMenu: document.getElementById("more-menu"),
+  moreUpdated: document.getElementById("more-updated"),
   mainContent: document.getElementById("main-content"),
-  tabButtons: [...document.querySelectorAll(".tab-item")],
-  detailBackdrop: document.getElementById("detail-backdrop"),
+  tabButtons: [...document.querySelectorAll("[data-tab]")],
+  searchView: document.getElementById("search-view"),
+  searchInput: document.getElementById("search-input"),
+  btnSearchCancel: document.getElementById("btn-search-cancel"),
+  searchTypeBtns: [...document.querySelectorAll("[data-search-type]")],
+  searchProject: document.getElementById("search-project"),
+  searchProjectLabel: document.getElementById("search-project-label"),
+  searchMember: document.getElementById("search-member"),
+  searchMemberLabel: document.getElementById("search-member-label"),
+  btnSearchReceipts: document.getElementById("btn-search-receipts"),
+  searchResults: document.getElementById("search-results"),
+  detailScrim: document.getElementById("detail-scrim"),
   detailSheet: document.getElementById("detail-sheet"),
-  detailJobId: document.getElementById("detail-job-id"),
-  detailTypePill: document.getElementById("detail-type-pill"),
+  detailGrab: document.getElementById("detail-grab"),
+  detailTopMeta: document.getElementById("detail-top-meta"),
   detailBody: document.getElementById("detail-body"),
   btnDetailClose: document.getElementById("btn-detail-close"),
   toast: document.getElementById("toast"),
@@ -111,69 +127,15 @@ function showToast(message) {
   clearTimeout(state.toastTimerId);
   state.toastTimerId = setTimeout(() => {
     els.toast.hidden = true;
-  }, 2200);
+  }, 2000);
 }
 
-function updateFreshnessUI() {
-  if (!state.lastSuccessAt) {
-    els.freshnessLabel.textContent = "数据时间：--";
-    els.staleBanner.hidden = true;
-    return;
-  }
-  const iso = new Date(state.lastSuccessAt).toISOString();
-  els.freshnessLabel.textContent = `数据时间：${formatRelativeTime(iso)}`;
-  const isStale = Date.now() - state.lastSuccessAt > STALE_THRESHOLD_MS;
-  els.staleBanner.hidden = !isStale;
-}
-
-function updateFilterOptions() {
-  const projects = new Set();
-  for (const p of state.nowData?.projects || []) projects.add(p.name);
-  for (const p of state.boardData?.projects || []) projects.add(p.name);
-
-  const currentProject = state.filters.project;
-  const projectOpts = ['<option value="">全部项目</option>'];
-  for (const name of [...projects].sort()) {
-    const sel = name === currentProject ? " selected" : "";
-    projectOpts.push(`<option value="${name.replace(/"/g, "&quot;")}"${sel}>${name}</option>`);
-  }
-  els.filterProject.innerHTML = projectOpts.join("");
-
-  const members = new Map();
-  for (const m of state.membersData?.members || []) {
-    members.set(m.id, m.display_name || m.id);
-  }
-  for (const g of state.nowData?.waiting_on_call || []) {
-    if (!members.has(g.member)) members.set(g.member, g.display_name || g.member);
-  }
-  const currentMember = state.filters.member;
-  const memberOpts = ['<option value="">全部成员</option>'];
-  for (const [id, name] of members.entries()) {
-    const sel = id === currentMember ? " selected" : "";
-    memberOpts.push(`<option value="${id.replace(/"/g, "&quot;")}"${sel}>${name}</option>`);
-  }
-  els.filterMember.innerHTML = memberOpts.join("");
-
-  els.filterType.value = state.filters.type;
-  els.filterSearch.value = state.filters.search;
-
-  const activeCount = [
-    state.filters.project,
-    state.filters.member,
-    state.filters.type,
-    state.filters.search,
-  ].filter(Boolean).length;
-  els.filterBadge.textContent = String(activeCount);
-  els.filterBadge.hidden = activeCount === 0;
-}
-
-function hydrateDynamicLayout() {
-  // Apply progress bar widths and canvas grid columns via CSSOM (no inline style attributes in HTML)
-  for (const fill of els.mainContent.querySelectorAll(".progress-fill[data-pct]")) {
+function hydrateDynamicLayout(rootEl) {
+  for (const fill of rootEl.querySelectorAll(".barf[data-pct]")) {
     const pct = Math.max(0, Math.min(100, Number(fill.getAttribute("data-pct")) || 0));
     fill.style.width = `${pct}%`;
   }
-  const grid = els.mainContent.querySelector(".canvas-grid[data-canvas-cols]");
+  const grid = rootEl.querySelector(".canvas-grid[data-canvas-cols]");
   if (grid) {
     const cols = Number(grid.getAttribute("data-canvas-cols")) || 8;
     const template = `160px repeat(${cols}, minmax(110px, 1fr))`;
@@ -183,39 +145,152 @@ function hydrateDynamicLayout() {
   }
 }
 
+function closeMoreMenu() {
+  els.moreMenu.hidden = true;
+  els.btnMoreMenu.setAttribute("aria-expanded", "false");
+}
+
+function updateFreshness() {
+  const staleNow = state.lastSuccessAt > 0 && Date.now() - state.lastSuccessAt > STALE_THRESHOLD_MS;
+  state.isStale = staleNow;
+  if (state.lastSuccessAt) {
+    els.moreUpdated.textContent = `更新于 ${formatRelativeTime(new Date(state.lastSuccessAt).toISOString())}`;
+  } else {
+    els.moreUpdated.textContent = "尚未更新";
+  }
+  if (state.activeTab === "now" && !els.appShell.hidden) {
+    renderActiveTab();
+  }
+}
+
 function renderActiveTab() {
   for (const btn of els.tabButtons) {
-    const isCurrent = btn.dataset.tab === state.activeTab;
-    btn.classList.toggle("is-active", isCurrent);
-    if (isCurrent) {
-      btn.setAttribute("aria-current", "page");
-    } else {
-      btn.removeAttribute("aria-current");
-    }
+    const isCur = btn.dataset.tab === state.activeTab;
+    btn.classList.toggle("on", isCur);
+    if (isCur) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
   }
+
+  const isProjectDetail = state.activeTab === "projects" && Boolean(state.selectedProject);
+  els.btnNavBack.hidden = !isProjectDetail;
+  els.navRow.classList.toggle("split", isProjectDetail);
+  if (isProjectDetail) {
+    els.navBackLabel.textContent = "项目";
+  }
+
+  els.mainContent.classList.toggle("compact-gap", isProjectDetail);
+  els.mainContent.classList.toggle("is-board-wide", state.activeTab === "board");
 
   let html = "";
   if (state.activeTab === "now") {
     html = renderNowView(state.nowData, state);
   } else if (state.activeTab === "projects") {
-    html = renderProjectsView(state.boardData, state);
+    html = isProjectDetail
+      ? renderProjectDetailView(state.boardData, state.nowData, state)
+      : renderProjectsListView(state.boardData, state.nowData, state);
   } else if (state.activeTab === "board") {
     html = renderBoardView(state.boardData, state);
   } else if (state.activeTab === "members") {
-    html = renderMembersView(state.membersData, state);
+    html = renderMembersView(state.membersData, state.nowData);
   }
 
   els.mainContent.innerHTML = html;
-  hydrateDynamicLayout();
+  hydrateDynamicLayout(els.mainContent);
 }
 
-function showLogin(errorMessage = "") {
+function collectSearchableItems() {
+  const byId = new Map();
+  for (const lane of state.boardData?.projects || []) {
+    for (const t of lane.tasks || []) byId.set(t.job_id, t);
+  }
+  for (const t of state.nowData?.waiting_on_owner || []) {
+    if (!byId.has(t.job_id)) byId.set(t.job_id, t);
+  }
+  for (const g of state.nowData?.waiting_on_call || []) {
+    for (const t of g.items || []) {
+      if (!byId.has(t.job_id)) byId.set(t.job_id, t);
+    }
+  }
+  for (const t of state.nowData?.today_summary?.done || []) {
+    if (!byId.has(t.job_id)) byId.set(t.job_id, t);
+  }
+  return [...byId.values()];
+}
+
+function updateSearchControlsAndResults() {
+  for (const btn of els.searchTypeBtns) {
+    btn.classList.toggle("on", (btn.dataset.searchType || "") === state.search.type);
+  }
+
+  const projects = new Set();
+  for (const lane of state.boardData?.projects || []) {
+    projects.add(normalizeProjectName(lane.name));
+  }
+  for (const p of state.nowData?.projects || []) {
+    projects.add(normalizeProjectName(p.name));
+  }
+  const projOpts = ['<option value="">项目：全部</option>'];
+  for (const p of [...projects].sort()) {
+    const sel = p === state.search.project ? " selected" : "";
+    projOpts.push(`<option value="${p.replace(/"/g, "&quot;")}"${sel}>项目：${p}</option>`);
+  }
+  els.searchProject.innerHTML = projOpts.join("");
+  const chevron =
+    '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 4l4 4 4-4"></path></svg>';
+  els.searchProjectLabel.innerHTML = `项目：${state.search.project || "全部"}${chevron}`;
+
+  const members = new Map();
+  for (const m of state.membersData?.members || []) {
+    const roles = Array.isArray(m.roles) ? m.roles : [];
+    if (!(roles.length === 1 && roles[0] === "viewer")) {
+      members.set(m.id, m.display_name || m.id);
+    }
+  }
+  const memOpts = ['<option value="">成员：全部</option>'];
+  for (const [id, name] of members.entries()) {
+    const sel = id === state.search.member ? " selected" : "";
+    memOpts.push(`<option value="${id.replace(/"/g, "&quot;")}"${sel}>成员：${name}</option>`);
+  }
+  els.searchMember.innerHTML = memOpts.join("");
+  const curMemberName = state.search.member
+    ? members.get(state.search.member) || state.search.member
+    : "全部";
+  els.searchMemberLabel.innerHTML = `成员：${curMemberName}${chevron}`;
+
+  els.btnSearchReceipts.classList.toggle("on", state.search.showReceipts);
+  els.btnSearchReceipts.setAttribute("aria-checked", String(state.search.showReceipts));
+
+  els.searchResults.innerHTML = renderSearchResults(collectSearchableItems(), state.search);
+}
+
+async function openSearchView() {
+  closeMoreMenu();
+  state.searchOpen = true;
+  els.searchView.hidden = false;
+  els.searchInput.value = state.search.query;
+  updateSearchControlsAndResults();
+  els.searchInput.focus();
+
+  if (!state.boardData || !state.membersData) {
+    await refreshData(true);
+    if (state.searchOpen) updateSearchControlsAndResults();
+  }
+}
+
+function closeSearchView() {
+  state.searchOpen = false;
+  els.searchView.hidden = true;
+}
+
+function showLogin(errorMsg = "") {
   stopAutoRefresh();
+  closeMoreMenu();
+  closeSearchView();
   closeDetailSheet();
   els.appShell.hidden = true;
   els.loginView.hidden = false;
-  if (errorMessage) {
-    els.loginError.textContent = errorMessage;
+  if (errorMsg) {
+    els.loginError.textContent = errorMsg;
     els.loginError.hidden = false;
   } else {
     els.loginError.hidden = true;
@@ -237,13 +312,18 @@ function handleAuthFailure(err) {
   state.boardData = null;
   state.membersData = null;
   state.lastSuccessAt = 0;
-  showLogin(err.message || "鉴权失败，请重新输入查看令牌。");
+  const friendly =
+    err.status === 401
+      ? "这枚令牌无效或已停用，请换一枚。"
+      : err.status === 403
+        ? "这枚令牌没有查看权限，请换一枚。"
+        : err.message || "令牌不对，请重试。";
+  showLogin(friendly);
 }
 
-async function refreshTabData(forceAll = false) {
+async function refreshData(forceAll = false) {
   if (!state.token || state.isRefreshing) return;
   state.isRefreshing = true;
-  els.btnRefresh.classList.add("is-spinning");
 
   try {
     if (forceAll || state.activeTab === "now" || !state.nowData) {
@@ -252,27 +332,28 @@ async function refreshTabData(forceAll = false) {
     if (
       forceAll ||
       state.activeTab === "projects" ||
-      state.activeTab === "board"
+      state.activeTab === "board" ||
+      state.searchOpen
     ) {
       state.boardData = await fetchBoardLite(state.token, state.daysBefore, 5);
     }
-    if (forceAll || state.activeTab === "members") {
+    if (forceAll || state.activeTab === "members" || state.searchOpen) {
       state.membersData = await fetchSpaceMembers(state.token);
     }
     state.lastSuccessAt = Date.now();
-    updateFreshnessUI();
-    updateFilterOptions();
+    state.isStale = false;
+    updateFreshness();
     renderActiveTab();
+    if (state.searchOpen) updateSearchControlsAndResults();
   } catch (err) {
     if (err instanceof AuthError) {
       handleAuthFailure(err);
     } else {
-      updateFreshnessUI();
+      updateFreshness();
       showToast(err instanceof Error ? err.message : "刷新失败");
     }
   } finally {
     state.isRefreshing = false;
-    els.btnRefresh.classList.remove("is-spinning");
   }
 }
 
@@ -280,10 +361,10 @@ function startAutoRefresh() {
   stopAutoRefresh();
   state.refreshTimerId = setInterval(() => {
     if (document.visibilityState === "visible") {
-      refreshTabData(false);
+      refreshData(false);
     }
   }, REFRESH_INTERVAL_MS);
-  state.freshnessTimerId = setInterval(updateFreshnessUI, 15_000);
+  state.freshnessTimerId = setInterval(updateFreshness, 15_000);
 }
 
 function stopAutoRefresh() {
@@ -299,22 +380,22 @@ function stopAutoRefresh() {
 
 async function openDetailSheet(jobId) {
   if (!state.token || !jobId) return;
-  els.detailJobId.textContent = jobId;
-  els.detailTypePill.textContent = "加载中...";
-  els.detailBody.innerHTML = `<p class="calm-muted">正在获取任务详情...</p>`;
-  els.detailBackdrop.hidden = false;
+  closeMoreMenu();
+  els.detailTopMeta.textContent = `${jobId} · 加载中`;
+  els.detailBody.innerHTML = `<p class="rs">正在加载任务详情...</p>`;
+  els.detailScrim.hidden = false;
   els.detailSheet.hidden = false;
 
   try {
     const detail = await fetchSpaceTask(state.token, jobId);
-    els.detailJobId.textContent = detail.task.job_id;
-    els.detailTypePill.textContent = typeLabel(detail.task.type);
+    els.detailTopMeta.textContent = `${detail.task.job_id} · ${typeLabel(detail.task.type)}`;
     els.detailBody.innerHTML = renderDetailSheetContent(detail);
+    hydrateDynamicLayout(els.detailBody);
   } catch (err) {
     if (err instanceof AuthError) {
       handleAuthFailure(err);
     } else {
-      els.detailBody.innerHTML = `<p class="form-error">${
+      els.detailBody.innerHTML = `<p class="login-error">${
         err instanceof Error ? err.message : "无法加载任务详情"
       }</p>`;
     }
@@ -322,98 +403,32 @@ async function openDetailSheet(jobId) {
 }
 
 function closeDetailSheet() {
-  els.detailBackdrop.hidden = true;
+  els.detailScrim.hidden = true;
   els.detailSheet.hidden = true;
 }
 
 async function switchTab(tabName) {
   if (!["now", "projects", "board", "members"].includes(tabName)) return;
+  closeMoreMenu();
+  closeSearchView();
   state.activeTab = tabName;
+  if (tabName !== "projects") {
+    state.selectedProject = null;
+    state.selectedMilestone = null;
+    state.expandDone = false;
+  }
   renderActiveTab();
 
-  // Lazy-fetch tab dataset if not cached yet (Projects & Board share boardData!)
   const needsFetch =
     (tabName === "now" && !state.nowData) ||
     ((tabName === "projects" || tabName === "board") && !state.boardData) ||
     (tabName === "members" && !state.membersData);
-
   if (needsFetch) {
-    await refreshTabData(false);
+    await refreshData(false);
   }
 }
 
-// Event Listeners
-els.loginForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const raw = els.tokenInput.value.trim();
-  if (!raw) return;
-
-  els.loginSubmit.disabled = true;
-  els.loginError.hidden = true;
-  try {
-    const nowData = await fetchSpaceNow(raw);
-    saveToken(raw);
-    state.token = raw;
-    state.nowData = nowData;
-    state.lastSuccessAt = Date.now();
-    showApp();
-    updateFreshnessUI();
-    updateFilterOptions();
-    renderActiveTab();
-  } catch (err) {
-    els.loginError.textContent = err instanceof Error ? err.message : "验证失败";
-    els.loginError.hidden = false;
-  } finally {
-    els.loginSubmit.disabled = false;
-  }
-});
-
-els.btnFilterToggle.addEventListener("click", () => {
-  const nextHidden = !els.filterPanel.hidden;
-  els.filterPanel.hidden = nextHidden;
-  els.btnFilterToggle.setAttribute("aria-expanded", String(!nextHidden));
-});
-
-els.filterSearch.addEventListener("input", () => {
-  state.filters.search = els.filterSearch.value.trim();
-  updateFilterOptions();
-  renderActiveTab();
-});
-
-els.filterProject.addEventListener("change", () => {
-  state.filters.project = els.filterProject.value;
-  state.selectedMilestone = null;
-  persistFilters(state.filters);
-  updateFilterOptions();
-  renderActiveTab();
-});
-
-els.filterMember.addEventListener("change", () => {
-  state.filters.member = els.filterMember.value;
-  persistFilters(state.filters);
-  updateFilterOptions();
-  renderActiveTab();
-});
-
-els.filterType.addEventListener("change", () => {
-  state.filters.type = els.filterType.value;
-  persistFilters(state.filters);
-  updateFilterOptions();
-  renderActiveTab();
-});
-
-els.btnFilterClear.addEventListener("click", () => {
-  state.filters = { project: "", member: "", type: "", search: "" };
-  state.selectedMilestone = null;
-  persistFilters(state.filters);
-  updateFilterOptions();
-  renderActiveTab();
-});
-
-els.btnRefresh.addEventListener("click", () => refreshTabData(false));
-els.btnStaleRefresh.addEventListener("click", () => refreshTabData(false));
-
-els.btnLogout.addEventListener("click", () => {
+function logout() {
   clearToken();
   state.token = "";
   state.nowData = null;
@@ -421,60 +436,190 @@ els.btnLogout.addEventListener("click", () => {
   state.membersData = null;
   state.lastSuccessAt = 0;
   showLogin();
-  showToast("已退出并清除本机令牌");
+  showToast("已退出并清除令牌");
+}
+
+/* ===========================
+ * Event Bindings
+ * =========================== */
+els.loginForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const raw = els.tokenInput.value.trim();
+  if (!raw) return;
+  els.loginSubmit.disabled = true;
+  els.loginError.hidden = true;
+
+  try {
+    const nowData = await fetchSpaceNow(raw);
+    saveToken(raw);
+    state.token = raw;
+    state.nowData = nowData;
+    state.lastSuccessAt = Date.now();
+    state.isStale = false;
+    showApp();
+    updateFreshness();
+    renderActiveTab();
+  } catch (err) {
+    const msg =
+      err instanceof AuthError && err.status === 401
+        ? "这枚令牌已停用或不对，请换一枚。"
+        : err instanceof Error
+          ? err.message
+          : "登录失败";
+    els.loginError.textContent = msg;
+    els.loginError.hidden = false;
+  } finally {
+    els.loginSubmit.disabled = false;
+  }
+});
+
+els.btnOpenSearch.addEventListener("click", openSearchView);
+els.btnSearchCancel.addEventListener("click", closeSearchView);
+
+els.btnMoreMenu.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const nextHidden = !els.moreMenu.hidden;
+  els.moreMenu.hidden = nextHidden;
+  els.btnMoreMenu.setAttribute("aria-expanded", String(!nextHidden));
+});
+
+document.addEventListener("click", (e) => {
+  if (!els.moreMenu.hidden && !e.target.closest(".more-wrap")) {
+    closeMoreMenu();
+  }
+});
+
+els.btnNavBack.addEventListener("click", () => {
+  state.selectedProject = null;
+  state.selectedMilestone = null;
+  state.expandDone = false;
+  renderActiveTab();
 });
 
 for (const btn of els.tabButtons) {
   btn.addEventListener("click", () => switchTab(btn.dataset.tab));
 }
 
+// Search Controls
+els.searchInput.addEventListener("input", () => {
+  state.search.query = els.searchInput.value;
+  updateSearchControlsAndResults();
+});
+
+for (const btn of els.searchTypeBtns) {
+  btn.addEventListener("click", () => {
+    state.search.type = btn.dataset.searchType || "";
+    persistSearch(state.search);
+    updateSearchControlsAndResults();
+  });
+}
+
+els.searchProject.addEventListener("change", () => {
+  state.search.project = els.searchProject.value;
+  persistSearch(state.search);
+  updateSearchControlsAndResults();
+});
+
+els.searchMember.addEventListener("change", () => {
+  state.search.member = els.searchMember.value;
+  persistSearch(state.search);
+  updateSearchControlsAndResults();
+});
+
+els.btnSearchReceipts.addEventListener("click", () => {
+  state.search.showReceipts = !state.search.showReceipts;
+  persistSearch(state.search);
+  updateSearchControlsAndResults();
+});
+
+// Detail Sheet Close + Swipe Down to Dismiss
 els.btnDetailClose.addEventListener("click", closeDetailSheet);
-els.detailBackdrop.addEventListener("click", closeDetailSheet);
+els.detailScrim.addEventListener("click", closeDetailSheet);
+
+let touchStartY = 0;
+els.detailSheet.addEventListener(
+  "touchstart",
+  (e) => {
+    if (els.detailBody.scrollTop <= 0 && e.touches[0]) {
+      touchStartY = e.touches[0].clientY;
+    } else {
+      touchStartY = 0;
+    }
+  },
+  { passive: true },
+);
+els.detailSheet.addEventListener(
+  "touchend",
+  (e) => {
+    if (touchStartY && e.changedTouches[0] && e.changedTouches[0].clientY - touchStartY > 90) {
+      closeDetailSheet();
+    }
+    touchStartY = 0;
+  },
+  { passive: true },
+);
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !els.detailSheet.hidden) {
-    closeDetailSheet();
+  if (e.key === "Escape") {
+    if (!els.detailSheet.hidden) closeDetailSheet();
+    else if (state.searchOpen) closeSearchView();
+    else closeMoreMenu();
   }
 });
 
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && state.token) {
-    refreshTabData(false);
+    refreshData(false);
   }
 });
 
-// Delegated interactions in main content & detail sheet
-async function handleDelegatedClick(e) {
-  const copySentenceBtn = e.target.closest("[data-copy-sentence]");
-  if (copySentenceBtn) {
+// Global Delegated Clicks
+document.addEventListener("click", async (e) => {
+  const copyBtn = e.target.closest("[data-copy-raw]");
+  if (copyBtn) {
     e.stopPropagation();
-    const id = copySentenceBtn.getAttribute("data-copy-sentence");
-    const title = copySentenceBtn.getAttribute("data-copy-title") || "";
+    const raw = copyBtn.getAttribute("data-copy-raw") || "";
     try {
-      await copyText(`请处理队列单 ${id}：${title}`);
-      showToast(`已复制：请处理队列单 ${id}`);
-    } catch {
-      showToast("复制失败，请手动复制");
-    }
-    return;
-  }
-
-  const copyIdBtn = e.target.closest("[data-copy-id]");
-  if (copyIdBtn) {
-    e.stopPropagation();
-    const id = copyIdBtn.getAttribute("data-copy-id");
-    try {
-      await copyText(id);
-      showToast(`已复制单号 ${id}`);
+      await copyText(raw);
+      showToast("已复制");
     } catch {
       showToast("复制失败");
     }
     return;
   }
 
-  const openTaskEl = e.target.closest("[data-open-task]");
-  if (openTaskEl) {
-    openDetailSheet(openTaskEl.getAttribute("data-open-task"));
+  const refreshBtn = e.target.closest("[data-refresh-now]");
+  if (refreshBtn) {
+    closeMoreMenu();
+    await refreshData(false);
+    showToast("已刷新");
+    return;
+  }
+
+  const logoutBtn = e.target.closest("[data-logout]");
+  if (logoutBtn) {
+    logout();
+    return;
+  }
+
+  const openSearchBtn = e.target.closest("[data-open-search]");
+  if (openSearchBtn) {
+    await openSearchView();
+    return;
+  }
+
+  const scrollBtn = e.target.closest("[data-scroll-to]");
+  if (scrollBtn) {
+    const id = scrollBtn.getAttribute("data-scroll-to");
+    const target = id ? document.getElementById(id) : null;
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+
+  const openTaskBtn = e.target.closest("[data-open-task]");
+  if (openTaskBtn) {
+    const id = openTaskBtn.getAttribute("data-open-task");
+    if (id) await openDetailSheet(id);
     return;
   }
 
@@ -485,17 +630,9 @@ async function handleDelegatedClick(e) {
     return;
   }
 
-  const callMemberBtn = e.target.closest("[data-toggle-call-member]");
-  if (callMemberBtn) {
-    const member = callMemberBtn.getAttribute("data-toggle-call-member");
-    state.expandedCallMember = state.expandedCallMember === member ? null : member;
-    renderActiveTab();
-    return;
-  }
-
   const gotoTabBtn = e.target.closest("[data-goto-tab]");
   if (gotoTabBtn) {
-    switchTab(gotoTabBtn.getAttribute("data-goto-tab"));
+    await switchTab(gotoTabBtn.getAttribute("data-goto-tab"));
     return;
   }
 
@@ -503,30 +640,45 @@ async function handleDelegatedClick(e) {
   if (jumpProjBtn) {
     state.selectedProject = jumpProjBtn.getAttribute("data-jump-project");
     state.selectedMilestone = null;
-    switchTab("projects");
+    state.expandDone = false;
+    await switchTab("projects");
     return;
   }
 
   const selectProjBtn = e.target.closest("[data-select-project]");
   if (selectProjBtn) {
-    const val = selectProjBtn.getAttribute("data-select-project");
-    state.selectedProject = val || null;
+    state.selectedProject = selectProjBtn.getAttribute("data-select-project") || null;
     state.selectedMilestone = null;
+    state.expandDone = false;
     renderActiveTab();
     return;
   }
 
-  const selectMsBtn = e.target.closest("[data-select-milestone]");
-  if (selectMsBtn) {
-    const val = selectMsBtn.getAttribute("data-select-milestone");
-    state.selectedMilestone = val || null;
+  const scopeBtn = e.target.closest("[data-project-scope]");
+  if (scopeBtn) {
+    state.projectScope = scopeBtn.getAttribute("data-project-scope") || "active";
+    renderActiveTab();
+    return;
+  }
+
+  const msBtn = e.target.closest("[data-select-milestone]");
+  if (msBtn) {
+    const val = msBtn.getAttribute("data-select-milestone");
+    state.selectedMilestone = state.selectedMilestone === val ? null : val;
+    renderActiveTab();
+    return;
+  }
+
+  const toggleDoneBtn = e.target.closest("[data-toggle-done]");
+  if (toggleDoneBtn) {
+    state.expandDone = !state.expandDone;
     renderActiveTab();
     return;
   }
 
   const boardModeBtn = e.target.closest("[data-board-mode]");
   if (boardModeBtn) {
-    state.boardMode = boardModeBtn.getAttribute("data-board-mode");
+    state.boardMode = boardModeBtn.getAttribute("data-board-mode") || "agenda";
     renderActiveTab();
     return;
   }
@@ -536,13 +688,10 @@ async function handleDelegatedClick(e) {
     if (state.daysBefore < 30) {
       state.daysBefore = state.daysBefore < 7 ? 7 : state.daysBefore < 14 ? 14 : 30;
       state.boardData = null;
-      await refreshTabData(false);
+      await refreshData(false);
     }
   }
-}
-
-els.mainContent.addEventListener("click", handleDelegatedClick);
-els.detailBody.addEventListener("click", handleDelegatedClick);
+});
 
 // Bootstrap
 async function init() {
@@ -551,7 +700,7 @@ async function init() {
     return;
   }
   showApp();
-  await refreshTabData(false);
+  await refreshData(false);
 }
 
 init();
