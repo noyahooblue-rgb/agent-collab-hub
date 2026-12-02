@@ -434,6 +434,14 @@ describe("agent-collab-hub Space v1 API (auth, privacy, rows_read, business rule
       "spc00003",
     ]);
 
+    // Malformed percent-encoding in task id must be a 400, never a 500
+    const malformedRes = await fetch(`${BASE_URL}/api/space/task/%E0%A4%A`, {
+      headers: auth,
+    });
+    expect(malformedRes.status).toBe(400);
+    const malformedBody = (await malformedRes.json()) as { error?: string };
+    expect(malformedBody.error).toBe("INVALID_INPUT");
+
     // Verify board.json orphan reply handling + lite=1
     const boardData = JSON.parse(boardText) as BoardResponseV1;
     const allBoardCardIds = boardData.projects.flatMap((p) => p.tasks.map((t) => t.job_id));
