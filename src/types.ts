@@ -16,6 +16,9 @@ export interface Env {
   WEBHOOK_RETRY_DELAY_MS?: string;
   WEBHOOK_REPLAY_TOLERANCE_SECONDS?: string;
   AUTO_OK_MEMBERS?: string;
+  AUTO_MODE?: string;
+  AUTO_DAILY_LIMIT?: string;
+  AUTO_LEASE_MINUTES?: string;
   BOARD_PUBLIC?: string;
 }
 
@@ -182,7 +185,8 @@ export type HubErrorCode =
   | "NOT_FOUND"
   | "INVALID_INPUT"
   | "INVALID_STATE"
-  | "CLAIM_CONFLICT";
+  | "CLAIM_CONFLICT"
+  | "RATE_LIMITED";
 
 export class HubError extends Error {
   readonly code: HubErrorCode;

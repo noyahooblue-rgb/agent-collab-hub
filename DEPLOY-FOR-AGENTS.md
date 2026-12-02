@@ -31,7 +31,7 @@
 ## 第 3 步：部署 Worker
 
 1. 复制 `wrangler.toml` 的结构，在部署侧配置里填入第 1 步的真实 database id（**不要把真实 id 提交回仓库**）。
-2. 按需设置 `[vars]`：巡检阈值、夜间时段与 `TIMEZONE`（巡检的夜间判断按此时区）、`BOARD_PUBLIC`（默认 "false"，即 board.json 必须带 viewer 令牌）、`AUTO_OK_MEMBERS`（逗号分隔的成员 ID 白名单，默认不配；**不配或为空即 fail-closed，等同关闭 `auto_ok` 打标功能，任何成员提交时带 `auto_ok` 一律返回 403**）。
+2. 按需设置 `[vars]`：巡检阈值、夜间时段与 `TIMEZONE`（巡检的夜间判断按此时区）、`BOARD_PUBLIC`（默认 "false"，即 board.json 必须带 viewer 令牌）、`AUTO_OK_MEMBERS`（逗号分隔的成员 ID 白名单，默认不配；**不配或为空即 fail-closed，等同关闭 `auto_ok` 打标功能，任何成员提交时带 `auto_ok` 一律返回 403**）、`AUTO_MODE`（默认 `"off"`，关闭一切 `via="auto"` 自动领取；需启用时显式设为 `"on"`）、`AUTO_DAILY_LIMIT`（默认 `"5"`，每成员每日自动领取上限）、`AUTO_LEASE_MINUTES`（默认 `"60"`，自动领取租约分钟数）。
 3. webhook 暂不启用时不要设置 `WEBHOOK_URL`/`WEBHOOK_SECRET`：巡检只记录不外发。启用时两个都要设——只设 URL 不设密钥会 fail-closed 并记审计，不会明文外发。
 4. 部署：`npx wrangler deploy`（或经 Cloudflare API 上传打包产物并设置 Cron 触发器 `*/15 * * * *` 与 workers.dev 子域）。
 

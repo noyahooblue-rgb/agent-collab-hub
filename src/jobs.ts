@@ -110,6 +110,27 @@ export function canMemberSetAutoOk(actor: Pick<Member, "id" | "roles">, env: Env
   return allowedMembers.includes(actor.id);
 }
 
+export function isAutoModeEnabled(env: Env): boolean {
+  return env.AUTO_MODE?.trim().toLowerCase() === "on";
+}
+
+export function parseAutoDailyLimit(raw?: string): number {
+  if (raw === undefined || raw.trim() === "") return 5;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0) return 5;
+  return parsed;
+}
+
+export function parseClaimVia(raw: unknown): "manual" | "auto" {
+  if (raw === undefined || raw === null) return "manual";
+  if (raw === "manual" || raw === "auto") return raw;
+  throw new HubError("INVALID_INPUT", "'via' must be 'manual' or 'auto'");
+}
+
+export function utcDayStartIso(isoTimestamp: string): string {
+  return `${isoTimestamp.slice(0, 10)}T00:00:00.000Z`;
+}
+
 export function formatJobRow(row: JobRow, etaHistory?: EtaHistoryEntry[]): JobView {
   const view: JobView = {
     job_id: row.id,
@@ -555,6 +576,15 @@ export async function startTask(
   if (input.auto_ok !== undefined && input.auto_ok !== null) {
     throw new HubError("FORBIDDEN", "'auto_ok' cannot be modified after task creation", 403);
   }
+  const via = parseClaimVia(input.via);
+  if (via === "auto" && !isAutoModeEnabled(env)) {
+    throw new HubError(
+      "FORBIDDEN",
+      "Unattended auto-claim is disabled (AUTO_MODE is off)",
+      403,
+      { auto_mode: "off" },
+    );
+  }
   if (!isNonEmptyString(input.job_id)) {
     throw new HubError("INVALID_INPUT", "'job_id' is required");
   }
@@ -570,11 +600,52 @@ export async function startTask(
   }
 
   const now = nowIso();
-  const leaseMinutes = parseLeaseMinutes(env.LEASE_MINUTES);
+  const isSelfRenewal = job.status === "in_progress" && job.claimed_by === actor.id;
+
+  if (via === "auto") {
+    if (!job.auto_ok) {
+      throw new HubError(
+        "FORBIDDEN",
+        `Job '${job.id}' is not marked auto_ok for unattended claiming`,
+        403,
+        { job_id: job.id, auto_ok: 0 },
+      );
+    }
+
+    if (!isSelfRenewal) {
+      const dailyLimit = parseAutoDailyLimit(env.AUTO_DAILY_LIMIT);
+      const dayStart = utcDayStartIso(now);
+      const countRow = await db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM audit_events
+           WHERE actor = ?
+             AND action IN ('start', 'takeover')
+             AND json_extract(payload, '$.via') = 'auto'
+             AND at >= ?`,
+        )
+        .bind(actor.id, dayStart)
+        .first<{ cnt: number }>();
+      const usedToday = Number(countRow?.cnt ?? 0);
+      if (usedToday >= dailyLimit) {
+        throw new HubError(
+          "RATE_LIMITED",
+          `Daily auto-claim limit reached for member '${actor.id}' (${usedToday}/${dailyLimit})`,
+          429,
+          { member_id: actor.id, used_today: usedToday, daily_limit: dailyLimit },
+        );
+      }
+    }
+  }
+
+  const leaseMinutes =
+    via === "auto"
+      ? parseLeaseMinutes(env.AUTO_LEASE_MINUTES, 60)
+      : parseLeaseMinutes(env.LEASE_MINUTES, 30);
   const expiry = addMinutesIso(now, leaseMinutes);
 
   let action = "start";
-  if (job.status === "in_progress" && job.claimed_by === actor.id) {
+  if (isSelfRenewal) {
     action = "renew_lease";
   } else if (job.status === "in_progress" || job.status === "blocked") {
     action = "takeover";
@@ -616,6 +687,8 @@ export async function startTask(
         payload: {
           claimed_by: actor.id,
           lease_expires_at: expiry,
+          lease_minutes: leaseMinutes,
+          via,
           previous_status: job.status,
           previous_claimed_by: job.claimed_by,
           milestone,

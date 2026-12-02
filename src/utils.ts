@@ -35,10 +35,10 @@ export function addMinutesIso(iso: string, minutes: number): string {
   return new Date(baseMs + minutes * 60_000).toISOString();
 }
 
-export function parseLeaseMinutes(raw?: string): number {
-  if (!raw) return 30;
+export function parseLeaseMinutes(raw?: string, fallback = 30): number {
+  if (!raw) return fallback;
   const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0) return 30;
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
   return parsed;
 }
 
