@@ -57,6 +57,7 @@ export interface SpaceCardSummary {
   waiting_hours: number;
   block_reason: string | null;
   block_waiting_on: string | null;
+  shelved_at: string | null;
   auto_ok: 0 | 1;
   updated_at: string;
 }
@@ -93,6 +94,7 @@ export interface SpaceNowResponse {
     jobs: SpaceJobAlert[];
     system: SystemPatrolAlert[];
   };
+  shelved_count: number;
   waiting_prereq_count: number;
   projects: SpaceProjectSnapshot[];
   today_summary: {
@@ -293,6 +295,7 @@ function toCardSummary(
     waiting_hours: hoursBetween(job.updated_at, now),
     block_reason: job.block_reason,
     block_waiting_on: job.block_waiting_on,
+    shelved_at: job.shelved_at ?? null,
     auto_ok: job.auto_ok ? 1 : 0,
     updated_at: job.updated_at,
   };
@@ -380,6 +383,8 @@ export async function buildSpaceNowWithMeta(
   const ownerProjects = new Set<string>();
 
   for (const job of openJobs) {
+    // Shelved jobs are excluded from waiting_on_owner ("等你")
+    if (job.shelved_at) continue;
     const toLower = job.to_member?.trim().toLowerCase() ?? "";
     const waitLower = job.block_waiting_on?.trim().toLowerCase() ?? "";
     if (
@@ -409,6 +414,7 @@ export async function buildSpaceNowWithMeta(
   for (const memberId of spaceConfig.onDemandMembers) {
     const items: SpaceCardSummary[] = [];
     for (const job of openJobs) {
+      if (job.shelved_at) continue;
       if (waitingOnOwnerIds.has(job.id)) continue;
       if (isQuietNonAlertType(job.type)) continue;
       if (isWaitingOnPrereqJob(job, patrolConfig.approvalTargets, spaceConfig.ownerTargets)) continue;
@@ -602,8 +608,13 @@ export async function buildSpaceNowWithMeta(
     });
   }
 
+  const shelvedIds = new Set<string>();
   const waitingPrereqIds = new Set<string>();
   for (const job of openJobs) {
+    if (job.shelved_at) {
+      shelvedIds.add(job.id);
+      continue;
+    }
     if (isWaitingOnPrereqJob(job, patrolConfig.approvalTargets, spaceConfig.ownerTargets)) {
       waitingPrereqIds.add(job.id);
     }
@@ -613,6 +624,7 @@ export async function buildSpaceNowWithMeta(
     .filter((alert) => {
       const openJob = openJobById.get(alert.job_id);
       if (!openJob) return true;
+      if (shelvedIds.has(openJob.id)) return false;
       if (isQuietNonAlertType(openJob.type)) return false;
       if (waitingPrereqIds.has(openJob.id)) return false;
       return true;
@@ -641,6 +653,7 @@ export async function buildSpaceNowWithMeta(
       jobs: enrichedJobAlerts,
       system: mergedAlerts.system,
     },
+    shelved_count: shelvedIds.size,
     waiting_prereq_count: waitingPrereqIds.size,
     projects,
     today_summary: {
