@@ -168,4 +168,11 @@ wrangler.toml 以模板形式提供（占位符：数据库 id、域名、时区
 
 ## 9. 白板前端
 
-无限画布进度白板（数据契约 v1）放在 web/ 目录：静态包 + board-data.json 示例数据。代码不写死真实成员名/项目名；`loadBoardData()` 是唯一数据入口，部署时指向 /api/board.json，取不到时回退示例数据并标注「待接入」。
+无限画布进度白板（数据契约 v1）已整合进四标签协作空间（`web/` 目录），采用零框架原生 ES Modules + 原生 CSS，通过 Cloudflare Workers Static Assets 同源发布（见 `docs/space-design.md`）：
+
+- **只读接口**：
+  - `GET /api/board.json`：按需加载未结单与时间窗内已完成单，支持 `lite=1`（省略 `thread[]` 与 `timeline_events[]`），覆盖索引全历史聚合里程碑进度；不传新参数时与 v1 契约完全兼容。
+  - `GET /api/space/now.json`、`GET /api/space/members.json`、`GET /api/space/task/:id`：强制 `viewer` Bearer 鉴权，不受 `BOARD_PUBLIC` 放开；单次 `now.json` 读量控制在 `<= 500` 行。
+- **迁移 `0004`**：在 `webhook_health`（`id = 1`）新增 `last_patrol_at` 心跳列，并补充 `(status, updated_at DESC)`、`(status, closed_at DESC)`、里程碑覆盖索引与 `audit_events (actor, at DESC)`。
+- **安全与隐私**：任何 `/api/*` 请求带 `?token=` 一律返回 `400`；公开审计字段统一经 `projectPublicAuditPayload()` 白名单投影；`eta_history` 仅返回 `{eta, changed_at, changed_by}`；系统告警脱敏为失败次数与 HTTP 状态类别；静态与 API 响应均带严格 CSP 头。
+- **配置项**：`SPACE_OWNER_TARGETS`（默认 `"user"`）、`SPACE_ON_DEMAND_MEMBERS`（默认 `""`）、`SPACE_LEASE_EXPIRING_MINUTES`（默认 `"5"`）。

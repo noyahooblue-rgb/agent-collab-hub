@@ -11,6 +11,11 @@ database_name = "agent-collab-hub-db"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
+[assets]
+directory = "./web"
+binding = "ASSETS"
+run_worker_first = ["/api/*", "/mcp", "/mcp/*", "/health"]
+
 [triggers]
 crons = ["*/15 * * * *"]
 
@@ -32,3 +37,6 @@ AUTO_MODE = "off"
 AUTO_DAILY_LIMIT = "5"
 AUTO_LEASE_MINUTES = "60"
 BOARD_PUBLIC = "false"
+SPACE_OWNER_TARGETS = "user"
+SPACE_ON_DEMAND_MEMBERS = ""
+SPACE_LEASE_EXPIRING_MINUTES = "5"

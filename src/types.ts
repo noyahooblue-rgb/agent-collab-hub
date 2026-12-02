@@ -1,5 +1,6 @@
 export interface Env {
   DB: D1Database;
+  ASSETS?: Fetcher;
   LEASE_MINUTES?: string;
   PATROL_QUEUE_HELD_MINUTES?: string;
   PATROL_STUCK_BLOCKED_MINUTES?: string;
@@ -20,6 +21,9 @@ export interface Env {
   AUTO_DAILY_LIMIT?: string;
   AUTO_LEASE_MINUTES?: string;
   BOARD_PUBLIC?: string;
+  SPACE_OWNER_TARGETS?: string;
+  SPACE_ON_DEMAND_MEMBERS?: string;
+  SPACE_LEASE_EXPIRING_MINUTES?: string;
 }
 
 export const PATROL_CATEGORIES = [
@@ -50,6 +54,7 @@ export interface WebhookHealthRow {
   last_error: string | null;
   last_failure_at: string | null;
   last_success_at: string | null;
+  last_patrol_at?: string | null;
   updated_at: string;
 }
 

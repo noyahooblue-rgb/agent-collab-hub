@@ -1,58 +1,180 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>协作中心 · 进度白板</title>
-    <link rel="stylesheet" href="./styles.css" />
-  </head>
-  <body>
-    <header class="topbar">
-      <div class="brand">
-        <div class="title-row">
-          <h1>协作中心 · 进度白板</h1>
-          <span id="data-source-badge" class="source-badge" hidden>待接入</span>
-        </div>
-        <p class="subtitle">一眼看清：每个项目到哪了、谁在做、哪天完</p>
-      </div>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="light dark" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%231565c0'/><circle cx='16' cy='16' r='6' fill='white'/></svg>" />
+  <title>协作空间 · agent-collab-hub</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Login Gate (shown once until a valid viewer token is saved locally) -->
+  <main id="login-view" class="login-view" hidden>
+    <section class="login-card" aria-labelledby="login-title">
+      <div class="login-badge">只读协作空间</div>
+      <h1 id="login-title">登录查看空间</h1>
+      <p class="login-desc">
+        粘贴只读查看令牌（Viewer Token）。令牌仅保存在本机浏览器，通过请求头鉴权，永不进入地址栏。
+      </p>
+      <form id="login-form" class="login-form" autocomplete="off">
+        <label class="field-label" for="token-input">查看令牌</label>
+        <input
+          id="token-input"
+          name="token"
+          type="password"
+          class="text-input"
+          placeholder="粘贴只读查看令牌..."
+          autocomplete="off"
+          spellcheck="false"
+          required
+        />
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button id="login-submit" type="submit" class="btn btn-primary btn-block">
+          进入协作空间
+        </button>
+      </form>
+      <p class="login-footnote">
+        空间仅用于查看进展与定位卡点；需要派单或拍板时，可复制单号回到对话里处理。
+      </p>
+    </section>
+  </main>
 
-      <div class="topbar-right">
-        <div class="legend" aria-label="状态图例">
-          <span class="legend-item"><i class="swatch swatch-green"></i>已完成</span>
-          <span class="legend-item"><i class="swatch swatch-blue"></i>进行中</span>
-          <span class="legend-item"><i class="swatch swatch-orange"></i>等人处理</span>
-          <span class="legend-item"><i class="swatch swatch-pink"></i>超时或卡住</span>
-        </div>
-        <div class="toolbar" aria-label="画布视图控制">
-          <button type="button" id="btn-zoom-out" title="缩小">−</button>
-          <span id="zoom-label" class="zoom-label">100%</span>
-          <button type="button" id="btn-zoom-in" title="放大">+</button>
-          <button type="button" id="btn-today" title="定位到今天">今天</button>
-          <button type="button" id="btn-reset" title="重置视角">重置</button>
-        </div>
+  <!-- Main App Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="top-bar-left">
+        <span class="brand-title">协作空间</span>
+        <span id="freshness-label" class="freshness-label" aria-live="polite">数据时间：--</span>
+      </div>
+      <div class="top-bar-actions">
+        <button
+          id="btn-filter-toggle"
+          type="button"
+          class="icon-btn"
+          aria-expanded="false"
+          aria-controls="filter-panel"
+          title="筛选与搜索"
+        >
+          <span class="icon-glyph" aria-hidden="true">⌕</span>
+          <span id="filter-badge" class="badge-dot" hidden>0</span>
+        </button>
+        <button
+          id="btn-refresh"
+          type="button"
+          class="icon-btn"
+          title="立即刷新"
+          aria-label="立即刷新"
+        >
+          <span id="refresh-glyph" class="icon-glyph" aria-hidden="true">↻</span>
+        </button>
+        <button
+          id="btn-logout"
+          type="button"
+          class="icon-btn"
+          title="退出并清除本机令牌"
+          aria-label="退出并清除本机令牌"
+        >
+          <span class="icon-glyph" aria-hidden="true">⎋</span>
+        </button>
       </div>
     </header>
 
-    <div id="system-alerts-banner" class="system-alerts-banner" hidden></div>
+    <!-- Stale Data Banner (>20 min without successful refresh) -->
+    <div id="stale-banner" class="stale-banner" role="status" hidden>
+      <span id="stale-text">数据已超过 20 分钟未更新，可能不是最新状态。</span>
+      <button id="btn-stale-refresh" type="button" class="btn btn-sm">重试刷新</button>
+    </div>
 
-    <main id="viewport" class="canvas-viewport" aria-label="无限进度白板画布">
-      <div id="canvas-stage" class="canvas-stage">
-        <div id="board-root" class="board-root"></div>
-      </div>
-    </main>
-
-    <aside id="detail-drawer" class="detail-drawer" aria-hidden="true">
-      <div class="drawer-header">
-        <div>
-          <div id="drawer-job-id" class="drawer-job-id"></div>
-          <h2 id="drawer-title" class="drawer-title"></h2>
+    <!-- Collapsible Global Filter & Search Bar (collapsed by default to protect 390x844 first screen) -->
+    <section id="filter-panel" class="filter-panel" aria-label="全局筛选与搜索" hidden>
+      <div class="filter-grid">
+        <div class="filter-field filter-search-wrap">
+          <label class="sr-only" for="filter-search">搜索标题或单号</label>
+          <input
+            id="filter-search"
+            type="search"
+            class="text-input text-input-sm"
+            placeholder="搜索标题或单号..."
+          />
         </div>
-        <button type="button" id="drawer-close" class="drawer-close" aria-label="关闭详情">✕</button>
+        <div class="filter-field">
+          <label class="sr-only" for="filter-project">项目</label>
+          <select id="filter-project" class="select-input">
+            <option value="">全部项目</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label class="sr-only" for="filter-member">成员</label>
+          <select id="filter-member" class="select-input">
+            <option value="">全部成员</option>
+          </select>
+        </div>
+        <div class="filter-field">
+          <label class="sr-only" for="filter-type">类型</label>
+          <select id="filter-type" class="select-input">
+            <option value="">全部类型</option>
+            <option value="task">任务 (task)</option>
+            <option value="ruling_request">裁定请求 (ruling_request)</option>
+            <option value="ruling">裁定 (ruling)</option>
+            <option value="delivery">交付 (delivery)</option>
+            <option value="stuck">卡住上报 (stuck)</option>
+            <option value="notice">通知 (notice)</option>
+            <option value="receipt">回执 (receipt)</option>
+          </select>
+        </div>
+        <button id="btn-filter-clear" type="button" class="btn btn-ghost btn-sm">清空筛选</button>
       </div>
-      <div id="drawer-body" class="drawer-body"></div>
-    </aside>
-    <div id="drawer-backdrop" class="drawer-backdrop" hidden></div>
+    </section>
 
-    <script type="module" src="./app.js"></script>
-  </body>
+    <!-- Main Viewport -->
+    <main id="main-content" class="main-content" tabindex="-1"></main>
+
+    <!-- Bottom 4-Tab Navigation -->
+    <nav class="tab-bar" aria-label="主导航">
+      <button type="button" class="tab-item is-active" data-tab="now" aria-current="page">
+        <span class="tab-icon" aria-hidden="true">◉</span>
+        <span class="tab-label">现在</span>
+      </button>
+      <button type="button" class="tab-item" data-tab="projects">
+        <span class="tab-icon" aria-hidden="true">◫</span>
+        <span class="tab-label">项目</span>
+      </button>
+      <button type="button" class="tab-item" data-tab="board">
+        <span class="tab-icon" aria-hidden="true">▦</span>
+        <span class="tab-label">白板</span>
+      </button>
+      <button type="button" class="tab-item" data-tab="members">
+        <span class="tab-icon" aria-hidden="true">◎</span>
+        <span class="tab-label">成员</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Shared Task Detail Sheet (Bottom Sheet on mobile, Side Drawer on desktop) -->
+  <div id="detail-backdrop" class="detail-backdrop" hidden></div>
+  <aside
+    id="detail-sheet"
+    class="detail-sheet"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="detail-title"
+    hidden
+  >
+    <div class="detail-header">
+      <div class="detail-header-meta">
+        <span id="detail-job-id" class="mono-id"></span>
+        <span id="detail-type-pill" class="type-pill"></span>
+      </div>
+      <button id="btn-detail-close" type="button" class="icon-btn" aria-label="关闭详情">✕</button>
+    </div>
+    <div id="detail-body" class="detail-body"></div>
+  </aside>
+
+  <!-- Toast Feedback -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
 </html>

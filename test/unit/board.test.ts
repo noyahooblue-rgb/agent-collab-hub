@@ -114,14 +114,15 @@ describe("board.json helpers & double-alert merging", () => {
     ]);
   });
 
-  it("ships valid fictional web/board-data.json and read-only web/index.html", () => {
+  it("ships valid fictional web/board-data.json and read-only Space v1 web/index.html", () => {
     const root = resolve(process.cwd());
     const html = readFileSync(resolve(root, "web", "index.html"), "utf8");
-    expect(html).toContain("协作中心 · 进度白板");
-    expect(html).toContain("已完成");
-    expect(html).toContain("进行中");
-    expect(html).toContain("等人处理");
-    expect(html).toContain("超时或卡住");
+    expect(html).toContain("协作空间 · agent-collab-hub");
+    expect(html).toContain('data-tab="now"');
+    expect(html).toContain('data-tab="projects"');
+    expect(html).toContain('data-tab="board"');
+    expect(html).toContain('data-tab="members"');
+    expect(html).toContain('type="module" src="./app.js"');
 
     const sampleRaw = readFileSync(resolve(root, "web", "board-data.json"), "utf8");
     const sample = JSON.parse(sampleRaw) as {

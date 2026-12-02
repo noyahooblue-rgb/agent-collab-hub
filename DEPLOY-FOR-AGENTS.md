@@ -31,7 +31,7 @@
 ## 第 3 步：部署 Worker
 
 1. 复制 `wrangler.toml` 的结构，在部署侧配置里填入第 1 步的真实 database id（**不要把真实 id 提交回仓库**）。
-2. 按需设置 `[vars]`：巡检阈值、夜间时段与 `TIMEZONE`（巡检的夜间判断按此时区）、`BOARD_PUBLIC`（默认 "false"，即 board.json 必须带 viewer 令牌）、`AUTO_OK_MEMBERS`（逗号分隔的成员 ID 白名单，默认不配；**不配或为空即 fail-closed，等同关闭 `auto_ok` 打标功能，任何成员提交时带 `auto_ok` 一律返回 403**）、`AUTO_MODE`（默认 `"off"`，关闭一切 `via="auto"` 自动领取；需启用时显式设为 `"on"`）、`AUTO_DAILY_LIMIT`（默认 `"5"`，每成员每日自动领取上限）、`AUTO_LEASE_MINUTES`（默认 `"60"`，自动领取租约分钟数）。
+2. 按需设置 `[vars]`：巡检阈值、夜间时段与 `TIMEZONE`（巡检的夜间判断按此时区）、`BOARD_PUBLIC`（默认 `"false"`，生产务必保持 `"false"`；注意 `/api/space/*` 任何时候都不受该开关放开）、`SPACE_OWNER_TARGETS`（默认 `"user"`，命中者归首页“等你”）、`SPACE_ON_DEMAND_MEMBERS`（默认 `""`，逗号分隔按需成员 ID，用于首页“等你叫”）、`SPACE_LEASE_EXPIRING_MINUTES`（默认 `"5"`，成员页租约即将到期阈值）、`AUTO_OK_MEMBERS`（逗号分隔的成员 ID 白名单，默认不配；**不配或为空即 fail-closed，等同关闭 `auto_ok` 打标功能，任何成员提交时带 `auto_ok` 一律返回 403**）、`AUTO_MODE`（默认 `"off"`，关闭一切 `via="auto"` 自动领取；需启用时显式设为 `"on"`）、`AUTO_DAILY_LIMIT`（默认 `"5"`，每成员每日自动领取上限）、`AUTO_LEASE_MINUTES`（默认 `"60"`，自动领取租约分钟数）。
 3. webhook 暂不启用时不要设置 `WEBHOOK_URL`/`WEBHOOK_SECRET`：巡检只记录不外发。启用时两个都要设——只设 URL 不设密钥会 fail-closed 并记审计，不会明文外发。
 4. 部署：`npx wrangler deploy`（或经 Cloudflare API 上传打包产物并设置 Cron 触发器 `*/15 * * * *` 与 workers.dev 子域）。
 
@@ -45,12 +45,12 @@
 1. `list_tasks` 返回 JSON 数组（可为空），不是 401/403/1010。
 2. `submit_task` 给另一位成员发一单测试任务，能拿到 job id。
 3. 对方 `list_tasks` 能看到该单；`get_task_result` 能读回正文且与发送一致。
-4. 用 viewer 令牌请求 `GET /api/board.json` 返回 200 且 `contract_version` 为 "v1"；不带令牌应返回 401。
+4. 用 viewer 令牌请求 `GET /api/board.json` 返回 200 且 `contract_version` 为 `"v1"`；请求 `GET /api/space/now.json` 返回 200 且 `contract_version` 为 `"space-v1"`；不带令牌均返回 401；带 `?token=...` 查询串返回 400。
 
 ## 第 5 步（可选）：自有域名 + WAF
 
 workers.dev 子域可直接用。若绑自有域名，在域名对应的 zone 里为本 Worker 的路由放行 Bot Fight Mode / 浏览器完整性检查的误伤时，仍保留文首的 UA 要求（那是客户端侧的根治办法）。
 
-## 第 6 步：白板前端
+## 第 6 步：协作空间前端（同源 Workers Static Assets）
 
-`web/` 是只读静态包：部署到任意静态托管（或空间类页面），把数据入口指向本部署的 `/api/board.json` 并提供 viewer 令牌；取不到数据时页面会回退到包内示例数据并标注「待接入」，不要把这种状态当成接入成功——以第 4 步第 4 项的 200 返回为准。
+`web/` 目录为只读四标签协作空间（现在 / 项目 / 白板 / 成员），零框架原生 ES Modules + 原生 CSS，通过 `wrangler.toml` 的 `[assets]` 配置随 Worker 同源发布（`run_worker_first` 覆盖 `/api/*`、`/mcp`、`/mcp/*`、`/health`），并通过 `web/_headers` 与 Worker 响应头双重保障严格 CSP。部署完成后访问根路径 `/` 粘贴 viewer 令牌即可登录查看，无需额外静态托管。
