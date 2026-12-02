@@ -1,568 +1,1046 @@
 import {
-  renderCompactActionRow,
-  renderEmptyState,
-  renderMilestonePill,
-  renderStatusBadge,
-  renderStatusDot,
-  renderTaskCard,
-} from "./components.js";
-import {
-  categoryLabel,
+  avatarChar,
+  colorToDotClass,
+  colorToTextClass,
   esc,
-  formatHours,
+  formatDateWeekday,
+  formatDurationZh,
+  formatEventTime,
+  formatLeaseCountdown,
+  formatMonthDay,
+  formatMonthDayTime,
   formatRelativeTime,
-  formatShortDate,
-  leaseStateLabel,
-  memberStatusLabel,
+  formatRoles,
+  highlightMatch,
+  isPrereqTask,
+  isShelvedTask,
+  normalizeMilestoneName,
+  normalizeProjectName,
+  prereqDisplay,
   statusLabel,
   typeLabel,
 } from "./format.js";
 
-function matchesGlobalFilter(item, filters) {
-  if (filters.project && item.project !== filters.project) return false;
-  if (filters.member) {
-    const m = filters.member;
-    if (item.to_member !== m && item.claimed_by !== m && item.from_member !== m) {
-      return false;
-    }
+const CHEV_SVG =
+  '<svg class="chev" width="8" height="14" viewBox="0 0 8 14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M1 1l6 6-6 6"></path></svg>';
+
+const TILE_ICONS = {
+  owner:
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 6v8"></path><path d="M12 18.5v.5"></path></svg>',
+  call:
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"></path><path d="M10 21h4"></path></svg>',
+  alert:
+    '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4l9 16H3z"></path><path d="M12 10v4"></path></svg>',
+};
+
+function renderSubtitleLine(dateStr, tz, lastSuccessAt, isStale) {
+  if (isStale) {
+    return `<button type="button" class="sub-stale" data-refresh-now="1">20 分钟没更新了，点这里重试</button>`;
   }
-  if (filters.type && item.type !== filters.type) return false;
-  if (filters.search) {
-    const q = filters.search.toLowerCase();
-    const hitTitle = (item.title || "").toLowerCase().includes(q);
-    const hitId = (item.job_id || "").toLowerCase().includes(q);
-    if (!hitTitle && !hitId) return false;
-  }
-  return true;
+  const datePart = formatDateWeekday(dateStr, tz);
+  const rel = lastSuccessAt ? `${formatRelativeTime(new Date(lastSuccessAt).toISOString())}更新` : "正在更新";
+  return `<p class="sub">${esc(datePart ? `${datePart} · ${rel}` : rel)}</p>`;
 }
 
+/* ===========================
+ * 01 / 08 / 09. NOW VIEW
+ * =========================== */
 export function renderNowView(nowData, state) {
   if (!nowData) {
-    return `<section class="section-card">${renderEmptyState("正在加载最新状态...")}</section>`;
+    return `<div><h1 class="lt">现在</h1><p class="sub">正在加载...</p></div>`;
   }
 
   const tz = nowData.timezone || "UTC";
-  const filters = state.filters;
-
-  // 1. 等你 (Waiting on owner) — top 3 inline to keep 390x844 first screen crisp
-  const ownerItems = (nowData.waiting_on_owner || []).filter((item) =>
-    matchesGlobalFilter(item, filters),
-  );
-  const ownerLimit = state.expandOwner ? ownerItems.length : 3;
-  const ownerShown = ownerItems.slice(0, ownerLimit);
-
-  const ownerHtml = `
-    <section class="section-card" aria-labelledby="sec-owner">
-      <div class="section-header">
-        <h2 id="sec-owner" class="section-title">
-          ${renderStatusDot(ownerItems.length > 0 ? "orange" : "green")}
-          等你
-          <span class="count-pill ${ownerItems.length > 0 ? "is-orange" : "is-green"}">${ownerItems.length}</span>
-        </h2>
-        ${
-          ownerItems.length > 3
-            ? `<button type="button" class="btn btn-ghost btn-sm" data-toggle-expand-owner="1">${
-                state.expandOwner ? "收起" : `展开全部 ${ownerItems.length} 条`
-              }</button>`
-            : ""
-        }
-      </div>
-      ${
-        ownerItems.length === 0
-          ? renderEmptyState("没有要你处理的事")
-          : `<div class="compact-list">
-              ${ownerShown
-                .map((item) => {
-                  const reason = item.block_reason
-                    ? `卡点：${item.block_reason}`
-                    : `${typeLabel(item.type)} · 已等 ${formatHours(item.waiting_hours)}`;
-                  return renderCompactActionRow(item, `${item.project} · ${reason}`);
-                })
-                .join("")}
-            </div>`
-      }
-    </section>
-  `;
-
-  // 2. 等你叫 (Waiting on call — compact pills per on-demand member)
-  const callGroups = (nowData.waiting_on_call || [])
-    .map((group) => {
-      const items = (group.items || []).filter((item) => matchesGlobalFilter(item, filters));
-      return { ...group, items, count: items.length };
-    })
-    .filter((g) => g.count > 0);
-  const totalCallCount = callGroups.reduce((acc, g) => acc + g.count, 0);
-  const expandedMember = state.expandedCallMember;
-
-  const callHtml = `
-    <section class="section-card" aria-labelledby="sec-call">
-      <div class="section-header">
-        <h2 id="sec-call" class="section-title">
-          ${renderStatusDot(totalCallCount > 0 ? "orange" : "green")}
-          等你叫
-          <span class="count-pill ${totalCallCount > 0 ? "is-orange" : "is-green"}">${totalCallCount}</span>
-        </h2>
-      </div>
-      ${
-        callGroups.length === 0
-          ? renderEmptyState("暂无需要你开口叫人的单")
-          : `<div class="call-pills">
-              ${callGroups
-                .map(
-                  (g) => `
-                <button
-                  type="button"
-                  class="call-pill"
-                  data-toggle-call-member="${esc(g.member)}"
-                  aria-expanded="${expandedMember === g.member ? "true" : "false"}"
-                >
-                  <span>${esc(g.display_name)}</span>
-                  <span>· ${g.count} 张</span>
-                  <span>· 最久 ${esc(formatHours(g.oldest_waiting_hours))}</span>
-                </button>`,
-                )
-                .join("")}
-            </div>
-            ${
-              expandedMember
-                ? (() => {
-                    const grp = callGroups.find((g) => g.member === expandedMember);
-                    if (!grp) return "";
-                    return `<div class="call-group-items">
-                      ${grp.items
-                        .map((item) =>
-                          renderCompactActionRow(
-                            item,
-                            `${item.project} · ${statusLabel(item.status)} · 已等 ${formatHours(item.waiting_hours)}`,
-                          ),
-                        )
-                        .join("")}
-                    </div>`;
-                  })()
-                : ""
-            }`
-      }
-    </section>
-  `;
-
-  // 3. 红灯 (Alerts: job alerts + system alerts)
-  const jobAlerts = (nowData.alerts?.jobs || []).filter((a) => {
-    if (filters.project && a.project && a.project !== filters.project) return false;
-    if (filters.search) {
-      const q = filters.search.toLowerCase();
-      const hitTitle = (a.title || "").toLowerCase().includes(q);
-      const hitId = (a.job_id || "").toLowerCase().includes(q);
-      if (!hitTitle && !hitId) return false;
-    }
-    return true;
-  });
+  const ownerItems = nowData.waiting_on_owner || [];
+  const callGroups = nowData.waiting_on_call || [];
+  const totalCallCount = callGroups.reduce((sum, g) => sum + (g.count || g.items?.length || 0), 0);
+  const jobAlerts = nowData.alerts?.jobs || [];
   const sysAlerts = nowData.alerts?.system || [];
   const totalAlerts = jobAlerts.length + sysAlerts.length;
+  const doneTodayCount = nowData.today_summary?.done?.length || 0;
+  const dueTodayCount = nowData.today_summary?.due?.length || 0;
 
-  const alertsHtml = `
-    <section class="section-card" aria-labelledby="sec-alerts">
-      <div class="section-header">
-        <h2 id="sec-alerts" class="section-title">
-          ${renderStatusDot(totalAlerts > 0 ? "pink" : "green")}
-          红灯
-          <span class="count-pill ${totalAlerts > 0 ? "is-pink" : "is-green"}">${totalAlerts}</span>
-        </h2>
-      </div>
-      ${
-        totalAlerts === 0
-          ? renderEmptyState("一切正常", true)
-          : `<div class="compact-list">
-              ${sysAlerts
-                .map(
-                  (s) => `
-                <div class="compact-row is-pink">
-                  <div class="compact-row-main">
-                    <div class="compact-row-title">
-                      ${renderStatusDot("pink")}
-                      <span>系统告警 · ${esc(categoryLabel(s.category))}</span>
-                    </div>
-                    <div class="compact-row-sub">${esc(s.summary)}</div>
-                  </div>
-                </div>`,
-                )
-                .join("")}
-              ${jobAlerts
-                .slice(0, 5)
-                .map(
-                  (a) => `
-                <div class="compact-row is-pink" data-open-task="${esc(a.job_id)}" role="button" tabindex="0">
-                  <div class="compact-row-main">
-                    <div class="compact-row-title">
-                      ${renderStatusDot("pink")}
-                      <span>${esc(a.title || a.job_id)}</span>
-                    </div>
-                    <div class="compact-row-sub">
-                      ${esc(a.categories.map(categoryLabel).join(" / "))}
-                      ${a.project ? ` · ${esc(a.project)}` : ""}
-                      · 持续 ${esc(formatRelativeTime(a.first_detected_at))}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    class="copy-mini"
-                    data-copy-sentence="${esc(a.job_id)}"
-                    data-copy-title="${esc(a.title || a.job_id)}"
-                  >复制</button>
-                </div>`,
-                )
-                .join("")}
-            </div>`
-      }
-    </section>
-  `;
-
-  // 4. 项目快照 (Project snapshots)
-  const projects = (nowData.projects || []).filter(
-    (p) => !filters.project || p.name === filters.project,
-  );
-  const projectsHtml = `
-    <section class="section-card" aria-labelledby="sec-projects">
-      <div class="section-header">
-        <h2 id="sec-projects" class="section-title">项目快照</h2>
-        <button type="button" class="btn btn-ghost btn-sm" data-goto-tab="projects">查看全部</button>
-      </div>
-      ${
-        projects.length === 0
-          ? renderEmptyState("暂无活跃项目")
-          : `<div class="compact-list">
-              ${projects
-                .map((p) => {
-                  const pct =
-                    p.progress.total > 0
-                      ? Math.round((p.progress.done / p.progress.total) * 100)
-                      : 0;
-                  return `
-                    <button type="button" class="project-row" data-jump-project="${esc(p.name)}">
-                      <div class="project-row-left">
-                        <div class="project-row-name">
-                          ${p.has_waiting_on_owner ? renderStatusDot("orange") : renderStatusDot("blue")}
-                          <span>${esc(p.name)}</span>
-                        </div>
-                        <div class="project-row-meta">
-                          ${esc(p.current_milestone || "未归类")}
-                          ${p.next_delivery_date ? ` · 下次交付 ${esc(p.next_delivery_date)}` : ""}
-                        </div>
-                      </div>
-                      <div class="progress-wrap">
-                        <div class="progress-bar" aria-label="进度 ${pct}%">
-                          <div class="progress-fill" data-pct="${pct}"></div>
-                        </div>
-                        <span class="progress-text">${p.progress.done}/${p.progress.total}</span>
-                      </div>
-                    </button>
-                  `;
-                })
-                .join("")}
-            </div>`
-      }
-    </section>
-  `;
-
-  // 5. 今天 (Completed today & Due today)
-  const doneToday = (nowData.today_summary?.done || []).filter((item) =>
-    matchesGlobalFilter(item, filters),
-  );
-  const dueToday = (nowData.today_summary?.due || []).filter((item) =>
-    matchesGlobalFilter(item, filters),
-  );
-
-  const todayHtml = `
-    <section class="section-card" aria-labelledby="sec-today">
-      <div class="section-header">
-        <h2 id="sec-today" class="section-title">今天 (${esc(nowData.today)})</h2>
-        <span class="mono-id">完成 ${doneToday.length} · 到期 ${dueToday.length}</span>
-      </div>
-      ${
-        doneToday.length === 0 && dueToday.length === 0
-          ? renderEmptyState("今天暂无已完成或到期任务")
-          : `<div class="compact-list">
-              ${dueToday
-                .map((item) =>
-                  renderCompactActionRow(
-                    item,
-                    `今日到期 · ${item.project} · ${item.assignee_display} · ETA ${formatShortDate(item.eta, tz)}`,
-                  ),
-                )
-                .join("")}
-              ${doneToday
-                .map((item) =>
-                  renderCompactActionRow(
-                    item,
-                    `今日完成 · ${item.project} · ${item.assignee_display}`,
-                  ),
-                )
-                .join("")}
-            </div>`
-      }
-    </section>
-  `;
-
-  const sys = nowData.system || {};
-  const systemStrip = `
-    <footer class="system-strip">
-      <span>巡检心跳：${esc(sys.last_patrol_at ? formatRelativeTime(sys.last_patrol_at) : "尚无记录")}</span>
-      <span>· 推送通道：${sys.webhook_ok ? "正常" : "异常"}</span>
-      <span>· 自动领取：${sys.auto_mode === "on" ? "开启" : "关闭"}</span>
-    </footer>
-  `;
-
-  return `
-    <div class="now-desktop-grid">
-      <div>
-        ${ownerHtml}
-        ${callHtml}
-        ${alertsHtml}
-      </div>
-      <div>
-        ${projectsHtml}
-        ${todayHtml}
-        ${systemStrip}
-      </div>
+  const headerHtml = `
+    <div>
+      <h1 class="lt">现在</h1>
+      ${renderSubtitleLine(nowData.today, tz, state.lastSuccessAt, state.isStale)}
     </div>
   `;
-}
 
-export function renderProjectsView(boardData, state) {
-  if (!boardData) {
-    return `<section class="section-card">${renderEmptyState("正在加载项目数据...")}</section>`;
-  }
-
-  const tz = boardData.timezone || "UTC";
-  const filters = state.filters;
-  const lanes = (boardData.projects || []).filter(
-    (p) => !filters.project || p.name === filters.project,
-  );
-
-  if (lanes.length === 0) {
-    return `<section class="section-card">${renderEmptyState("当前筛选条件下暂无项目")}</section>`;
-  }
-
-  const selectedProjectName =
-    state.selectedProject && lanes.some((l) => l.name === state.selectedProject)
-      ? state.selectedProject
-      : lanes.length === 1
-        ? lanes[0].name
-        : null;
-
-  // Project list overview when no single project is focused
-  if (!selectedProjectName) {
+  // 08. Empty State: nothing waiting on owner, nothing waiting on call, zero alerts
+  if (ownerItems.length === 0 && totalCallCount === 0 && totalAlerts === 0) {
     return `
-      <section class="section-card">
-        <div class="section-header">
-          <h2 class="section-title">全部项目 (${lanes.length})</h2>
-        </div>
-        <div class="compact-list">
-          ${lanes
-            .map((lane) => {
-              const pct =
-                lane.progress.total > 0
-                  ? Math.round((lane.progress.done / lane.progress.total) * 100)
-                  : 0;
-              return `
-                <button type="button" class="project-row" data-select-project="${esc(lane.name)}">
-                  <div class="project-row-left">
-                    <div class="project-row-name">
-                      ${lane.waiting_on_user ? renderStatusDot("orange") : renderStatusDot("blue")}
-                      <span>${esc(lane.name)}</span>
-                    </div>
-                    <div class="project-row-meta">
-                      当前里程碑：${esc(lane.current_milestone || "未归类")}
-                      ${lane.next_delivery_date ? ` · 预计交付 ${esc(lane.next_delivery_date)}` : ""}
-                    </div>
-                  </div>
-                  <div class="progress-wrap">
-                    <div class="progress-bar">
-                      <div class="progress-fill" data-pct="${pct}"></div>
-                    </div>
-                    <span class="progress-text">${lane.progress.done}/${lane.progress.total}</span>
-                  </div>
-                </button>
-              `;
-            })
-            .join("")}
+      ${headerHtml}
+      <div class="group empty-hero">
+        <svg width="56" height="56" viewBox="0 0 56 56" aria-hidden="true">
+          <circle cx="28" cy="28" r="28" class="empty-check-circle"></circle>
+          <path d="M17 29l7 7 15-15" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+        <h2 class="empty-hero-title">一切正常</h2>
+        <p class="sub">没有要你处理的事，也没有卡住的单。</p>
+      </div>
+      <section>
+        <div class="sh"><h2 class="st">今天</h2></div>
+        <div class="group">
+          <button type="button" class="row row-click" data-open-search="1">
+            <span class="rb"><span class="rt">已完成</span></span>
+            <span class="rv">${doneTodayCount} 张</span>
+            ${CHEV_SVG}
+          </button>
+          <button type="button" class="row row-click" data-open-search="1">
+            <span class="rb"><span class="rt">今天到期</span></span>
+            <span class="rv">${dueTodayCount} 张</span>
+            ${CHEV_SVG}
+          </button>
         </div>
       </section>
     `;
   }
 
-  const lane = lanes.find((l) => l.name === selectedProjectName) || lanes[0];
-  const selectedMilestone = state.selectedMilestone;
+  // 3 Summary Tiles
+  const tilesHtml = `
+    <div class="tiles">
+      <button type="button" class="tile" data-scroll-to="sec-owner">
+        <span class="tile-top"><span class="ic bg-orange">${TILE_ICONS.owner}</span><span class="num">${ownerItems.length}</span></span>
+        <span class="tl">等你</span>
+      </button>
+      <button type="button" class="tile" data-scroll-to="sec-call">
+        <span class="tile-top"><span class="ic bg-blue">${TILE_ICONS.call}</span><span class="num">${totalCallCount}</span></span>
+        <span class="tl">等你叫</span>
+      </button>
+      <button type="button" class="tile" data-scroll-to="sec-alerts">
+        <span class="tile-top"><span class="ic bg-red">${TILE_ICONS.alert}</span><span class="num">${totalAlerts}</span></span>
+        <span class="tl">红灯</span>
+      </button>
+    </div>
+  `;
 
-  const filteredTasks = (lane.tasks || []).filter((task) => {
-    if (selectedMilestone && task.milestone !== selectedMilestone) return false;
-    return matchesGlobalFilter(task, filters);
+  // Section: 等你 (max 3 inline; expandable)
+  const ownerShown = state.expandOwner ? ownerItems : ownerItems.slice(0, 3);
+  const ownerSection =
+    ownerItems.length > 0
+      ? `
+    <section id="sec-owner">
+      <div class="sh">
+        <h2 class="st">等你</h2>
+        ${
+          ownerItems.length > 3
+            ? `<button type="button" class="more-link" data-toggle-expand-owner="1">${
+                state.expandOwner ? "收起" : `查看全部 ${ownerItems.length} 条`
+              }</button>`
+            : ""
+        }
+      </div>
+      <div class="group">
+        ${ownerShown
+          .map((item) => {
+            const proj = normalizeProjectName(item.project);
+            return `
+              <button type="button" class="row ind row-click" data-open-task="${esc(item.job_id)}">
+                <span class="dot bg-orange"></span>
+                <span class="rb">
+                  <span class="rt">${esc(item.title)}</span>
+                  <span class="rs">${esc(proj)} · 等了 ${esc(formatDurationZh(item.waiting_hours))}</span>
+                </span>
+                ${CHEV_SVG}
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+    </section>
+  `
+      : "";
+
+  // Section: 等你叫 (1 row per member with avatar + copy sentence button)
+  const callSection =
+    callGroups.length > 0
+      ? `
+    <section id="sec-call">
+      <div class="sh"><h2 class="st">等你叫</h2></div>
+      <div class="group">
+        ${callGroups
+          .map((g) => {
+            const ids = (g.items || []).map((i) => i.job_id);
+            const firstId = ids[0] || "";
+            const sentence = `请处理队列单 ${ids.join("、")}`;
+            return `
+              <div class="row av">
+                <span class="avc">${esc(avatarChar(g.display_name || g.member))}</span>
+                <button type="button" class="rb row-btn-reset" data-open-task="${esc(firstId)}">
+                  <span class="rt">${esc(g.display_name || g.member)}</span>
+                  <span class="rs">${g.count} 张待处理 · 最早一张等了 ${esc(formatDurationZh(g.oldest_waiting_hours))}</span>
+                </button>
+                <button type="button" class="tint tint-sm" data-copy-raw="${esc(sentence)}">复制</button>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+      <p class="foot">“复制”会生成一句话，例如“请处理队列单 a1b2c3d4、e5f6g7h8”，粘贴到对话里即可。</p>
+    </section>
+  `
+      : "";
+
+  // Section: 红灯 (max 2 rows + mandatory noise-reduction footnote)
+  const shelvedCount = Number(nowData.shelved_count ?? nowData.alerts?.shelved_count ?? 0);
+  const prereqCount = Number(nowData.waiting_prereq_count ?? nowData.alerts?.waiting_prereq_count ?? 0);
+  const alertRows = [];
+  for (const s of sysAlerts) {
+    alertRows.push(`
+      <div class="row ind">
+        <span class="dot bg-red"></span>
+        <span class="rb">
+          <span class="rt">推送通道异常</span>
+          <span class="rs">${esc(s.summary)}</span>
+        </span>
+      </div>
+    `);
+  }
+  for (const a of jobAlerts) {
+    const proj = normalizeProjectName(a.project);
+    const hrs = a.first_detected_at
+      ? Math.max(1, Math.round((Date.now() - Date.parse(a.first_detected_at)) / 3_600_000))
+      : 1;
+    const waitPart = a.block_waiting_on ? ` · 在等 ${a.block_waiting_on}` : "";
+    alertRows.push(`
+      <button type="button" class="row ind row-click" data-open-task="${esc(a.job_id)}">
+        <span class="dot bg-red"></span>
+        <span class="rb">
+          <span class="rt">${esc(a.title || a.job_id)}</span>
+          <span class="rs">${esc(proj)} · 卡住 ${hrs} 小时${esc(waitPart)}</span>
+        </span>
+        ${CHEV_SVG}
+      </button>
+    `);
+  }
+  const shownAlerts = alertRows.slice(0, 2);
+
+  const alertsSection = `
+    <section id="sec-alerts">
+      <div class="sh"><h2 class="st">红灯</h2></div>
+      ${
+        shownAlerts.length > 0
+          ? `<div class="group">${shownAlerts.join("")}</div>`
+          : `<div class="group"><div class="row ind"><span class="dot bg-green"></span><span class="rb"><span class="rt">暂无红灯</span></span></div></div>`
+      }
+      <p class="foot">回执和通知不亮红灯。另有 ${shelvedCount} 张搁置、${prereqCount} 张等前置，不计入。</p>
+    </section>
+  `;
+
+  // Section: 项目
+  const projects = (nowData.projects || []).filter((p) => normalizeProjectName(p.name) !== "其他");
+  const projectsSection = `
+    <section>
+      <div class="sh">
+        <h2 class="st">项目</h2>
+        <button type="button" class="more-link" data-goto-tab="projects">全部</button>
+      </div>
+      <div class="group">
+        ${
+          projects.length === 0
+            ? `<div class="row"><span class="rb"><span class="rs">暂无进行中的项目</span></span></div>`
+            : projects
+                .map((p) => {
+                  const pct =
+                    p.progress.total > 0
+                      ? Math.round((p.progress.done / p.progress.total) * 100)
+                      : 0;
+                  const ms = normalizeMilestoneName(p.current_milestone);
+                  const meta = ms
+                    ? `${ms} · ${p.progress.done}/${p.progress.total}${p.next_delivery_date ? ` · 下个交付 ${formatMonthDay(p.next_delivery_date, tz)}` : ""}`
+                    : `进度 ${p.progress.done}/${p.progress.total}`;
+                  return `
+                    <button type="button" class="row row-click" data-jump-project="${esc(p.name)}">
+                      <span class="rb">
+                        <span class="rt">${esc(p.name)}</span>
+                        <span class="rs">${esc(meta)}</span>
+                        <span class="bar"><span class="barf" data-pct="${pct}"></span></span>
+                      </span>
+                    </button>
+                  `;
+                })
+                .join("")
+        }
+      </div>
+    </section>
+  `;
+
+  // Section: 今天
+  const todaySection = `
+    <section>
+      <div class="sh"><h2 class="st">今天</h2></div>
+      <div class="group">
+        <button type="button" class="row row-click" data-open-search="1">
+          <span class="rb"><span class="rt">已完成</span></span>
+          <span class="rv">${doneTodayCount} 张</span>
+          ${CHEV_SVG}
+        </button>
+        <button type="button" class="row row-click" data-open-search="1">
+          <span class="rb"><span class="rt">今天到期</span></span>
+          <span class="rv">${dueTodayCount} 张</span>
+          ${CHEV_SVG}
+        </button>
+      </div>
+    </section>
+  `;
+
+  return `${headerHtml}${tilesHtml}${ownerSection}${callSection}${alertsSection}${projectsSection}${todaySection}`;
+}
+
+/* ===========================
+ * 02. PROJECTS LIST VIEW
+ * =========================== */
+export function renderProjectsListView(boardData, nowData, state) {
+  if (!boardData) {
+    return `<div><h1 class="lt">项目</h1><p class="sub">正在加载...</p></div>`;
+  }
+
+  const tz = boardData.timezone || "UTC";
+  const rawLanes = boardData.projects || [];
+
+  // Map waiting_on_owner count per project from nowData
+  const ownerCountByProj = new Map();
+  for (const item of nowData?.waiting_on_owner || []) {
+    const p = normalizeProjectName(item.project);
+    ownerCountByProj.set(p, (ownerCountByProj.get(p) || 0) + 1);
+  }
+
+  const namedLanes = [];
+  let otherLane = null;
+  for (const lane of rawLanes) {
+    const normName = normalizeProjectName(lane.name);
+    if (normName === "其他") {
+      otherLane = { ...lane, displayName: "其他" };
+    } else {
+      namedLanes.push({ ...lane, displayName: normName });
+    }
+  }
+
+  const isLaneDone = (lane) =>
+    lane.progress.total > 0 && lane.progress.done === lane.progress.total &&
+    !(lane.tasks || []).some((t) => t.status !== "done");
+
+  const activeCount = namedLanes.filter((l) => !isLaneDone(l)).length;
+  const doneCount = namedLanes.length - activeCount;
+
+  const visibleLanes =
+    state.projectScope === "active"
+      ? namedLanes.filter((l) => !isLaneDone(l))
+      : namedLanes;
+
+  const cardsHtml = visibleLanes
+    .map((lane) => {
+      const pct =
+        lane.progress.total > 0
+          ? Math.round((lane.progress.done / lane.progress.total) * 100)
+          : 0;
+      const ms = normalizeMilestoneName(lane.current_milestone);
+      const ownerCnt = ownerCountByProj.get(lane.displayName) || 0;
+      const redCnt = (lane.tasks || []).filter(
+        (t) => t.board_color === "pink" && !isShelvedTask(t) && !isPrereqTask(t),
+      ).length;
+      const inProgCnt = (lane.tasks || []).filter((t) => t.status === "in_progress").length;
+
+      let tagHtml = "";
+      if (ownerCnt > 0) {
+        tagHtml = `<span class="tag o">等你 ${ownerCnt}</span>`;
+      } else if (redCnt > 0) {
+        tagHtml = `<span class="tag r">红灯 ${redCnt}</span>`;
+      } else if (!ms) {
+        tagHtml = `<span class="tag n">无里程碑</span>`;
+      }
+
+      const meta = ms
+        ? `当前 ${ms} · 进度 ${lane.progress.done}/${lane.progress.total}${lane.next_delivery_date ? ` · 下个交付 ${formatMonthDay(lane.next_delivery_date, tz)}` : ""}`
+        : `进度 ${lane.progress.done}/${lane.progress.total}${inProgCnt > 0 ? ` · ${inProgCnt} 张进行中` : ""}`;
+
+      return `
+        <div class="group">
+          <button type="button" class="row row-proj row-click" data-select-project="${esc(lane.name)}">
+            <span class="rb rb-gap6">
+              <span class="rb-head">
+                <span class="rt rt-bold">${esc(lane.displayName)}</span>
+                ${tagHtml}
+              </span>
+              <span class="rs">${esc(meta)}</span>
+              <span class="bar"><span class="barf" data-pct="${pct}"></span></span>
+            </span>
+          </button>
+        </div>
+      `;
+    })
+    .join("");
+
+  const otherHtml = otherLane
+    ? `
+      <div>
+        <p class="gh">没有归属项目的单</p>
+        <div class="group">
+          <button type="button" class="row row-click" data-select-project="${esc(otherLane.name)}">
+            <span class="rb">
+              <span class="rt">其他</span>
+              <span class="rs">进度 ${otherLane.progress.done}/${otherLane.progress.total}</span>
+            </span>
+            ${CHEV_SVG}
+          </button>
+        </div>
+        <p class="foot">没有里程碑的项目直接显示总进度，不再出现“未归类”。</p>
+      </div>
+    `
+    : `<p class="foot">没有里程碑的项目直接显示总进度，不再出现“未归类”。</p>`;
+
+  return `
+    <div>
+      <h1 class="lt">项目</h1>
+      <p class="sub">${activeCount} 个进行中 · ${doneCount} 个已完成</p>
+    </div>
+    <div class="seg" role="group" aria-label="范围">
+      <button type="button" class="segi ${state.projectScope === "active" ? "on" : ""}" data-project-scope="active">进行中</button>
+      <button type="button" class="segi ${state.projectScope === "all" ? "on" : ""}" data-project-scope="all">全部</button>
+    </div>
+    ${cardsHtml || `<div class="group"><div class="row"><span class="rb"><span class="rs">暂无符合条件的项目</span></span></div></div>`}
+    ${otherHtml}
+  `;
+}
+
+/* ===========================
+ * 03. PROJECT DETAIL VIEW
+ * =========================== */
+export function renderProjectDetailView(boardData, nowData, state) {
+  const tz = boardData?.timezone || "UTC";
+  const lane = (boardData?.projects || []).find((p) => p.name === state.selectedProject);
+  if (!lane) {
+    return `<h1 class="lt">项目</h1><div class="group"><div class="row"><span class="rb"><span class="rs">这个项目还没有单</span></span></div></div>`;
+  }
+
+  const displayName = normalizeProjectName(lane.name);
+  const currentMs = normalizeMilestoneName(lane.current_milestone);
+  const ownerTask = (nowData?.waiting_on_owner || []).find(
+    (t) => normalizeProjectName(t.project) === displayName,
+  );
+  const waitingLabel = ownerTask?.title || lane.waiting_on_user || null;
+
+  // 2x2 Summary KV Card
+  const kvHtml = `
+    <div class="group">
+      <div class="kv">
+        <div><div class="k">当前里程碑</div><div class="v">${esc(currentMs || "无里程碑")}</div></div>
+        <div><div class="k">进度</div><div class="v">${lane.progress.done} / ${lane.progress.total}</div></div>
+        <div><div class="k">下个交付</div><div class="v">${esc(lane.next_delivery_date ? formatMonthDay(lane.next_delivery_date, tz) : "未设定")}</div></div>
+        <div><div class="k">等你</div><div class="v ${waitingLabel ? "c-tOrange" : "c-l2"}">${esc(waitingLabel || "无")}</div></div>
+      </div>
+    </div>
+  `;
+
+  // Milestone Pills Chain (excluding "未归类")
+  const namedVersions = (lane.versions || []).filter((v) => normalizeMilestoneName(v.name) !== null);
+  const pillsHtml =
+    namedVersions.length > 0
+      ? `
+    <div>
+      <p class="gh">里程碑</p>
+      <div class="pills">
+        ${namedVersions
+          .map((v, idx) => {
+            const cls =
+              v.status === "released"
+                ? "pill-released"
+                : v.status === "in_progress"
+                  ? "pill-in_progress"
+                  : "pill-planned";
+            const sel = state.selectedMilestone === v.name ? " is-selected" : "";
+            const label =
+              v.status === "released"
+                ? `${v.name} 已发布`
+                : v.status === "in_progress"
+                  ? `${v.name}${v.target_date ? ` 预计 ${formatMonthDay(v.target_date, tz)}` : " 进行中"}`
+                  : `${v.name} 规划中`;
+            return `${idx > 0 ? '<span class="arrow" aria-hidden="true">→</span>' : ""}<button type="button" class="pill ${cls}${sel}" data-select-milestone="${esc(v.name)}">${esc(label)}</button>`;
+          })
+          .join("")}
+      </div>
+    </div>
+  `
+      : "";
+
+  const tasks = (lane.tasks || []).filter((t) => {
+    if (state.selectedMilestone && t.milestone !== state.selectedMilestone) return false;
+    return true;
   });
 
-  // Group tasks: 红灯 -> 等人 -> 进行中 -> 待开工 -> 已完成(折叠)
-  const redTasks = filteredTasks.filter((t) => t.board_color === "pink");
-  const waitingTasks = filteredTasks.filter(
-    (t) => t.board_color === "orange" && (t.type === "ruling_request" || Boolean(t.block_waiting_on)),
-  );
-  const activeTasks = filteredTasks.filter((t) => t.board_color === "blue");
-  const queuedTasks = filteredTasks.filter(
-    (t) =>
-      t.board_color === "orange" && !(t.type === "ruling_request" || Boolean(t.block_waiting_on)),
-  );
-  const doneTasks = filteredTasks.filter((t) => t.board_color === "green");
+  if (tasks.length === 0) {
+    return `
+      <h1 class="lt">${esc(displayName)}</h1>
+      ${kvHtml}
+      ${pillsHtml}
+      <div class="group"><div class="row"><span class="rb"><span class="rs">这个项目还没有单</span></span></div></div>
+    `;
+  }
 
-  const renderGroup = (title, color, list) => {
+  // Group in exact spec order: 红灯 -> 等人 -> 进行中 -> 待开工 -> 暂缓 -> 已完成
+  const deferred = [];
+  const red = [];
+  const waiting = [];
+  const active = [];
+  const queued = [];
+  const done = [];
+
+  for (const t of tasks) {
+    if (t.status === "done") {
+      done.push(t);
+    } else if (isShelvedTask(t) || isPrereqTask(t)) {
+      deferred.push(t);
+    } else if (t.board_color === "pink") {
+      red.push(t);
+    } else if (
+      t.board_color === "orange" &&
+      (t.type === "ruling_request" || Boolean(t.block_waiting_on) || t.to_member === "user")
+    ) {
+      waiting.push(t);
+    } else if (t.board_color === "blue") {
+      active.push(t);
+    } else {
+      queued.push(t);
+    }
+  }
+
+  const renderTaskRow = (t, dotCls, sub) => `
+    <button type="button" class="row ind row-click" data-open-task="${esc(t.job_id)}">
+      <span class="dot ${dotCls}"></span>
+      <span class="rb">
+        <span class="rt">${esc(t.title)}</span>
+        <span class="rs">${esc(sub)}</span>
+      </span>
+      ${CHEV_SVG}
+    </button>
+  `;
+
+  const renderGroup = (label, list, dotCls, subFn) => {
     if (list.length === 0) return "";
     return `
-      <div class="group-block">
-        <h3 class="group-heading">${renderStatusDot(color)} ${esc(title)} (${list.length})</h3>
-        <div class="cards-stack">
-          ${list.map((t) => renderTaskCard(t, tz)).join("")}
-        </div>
+      <div>
+        <p class="gh">${esc(label)} · ${list.length}</p>
+        <div class="group">${list.map((t) => renderTaskRow(t, dotCls, subFn(t))).join("")}</div>
       </div>
     `;
   };
 
-  return `
-    <div class="board-toolbar">
-      ${
-        lanes.length > 1
-          ? `<button type="button" class="btn btn-sm" data-select-project="">← 返回项目列表</button>`
-          : `<h2 class="section-title">${esc(lane.name)}</h2>`
-      }
-      <button type="button" class="btn btn-sm" data-load-more-done="1">
-        ${
-          state.daysBefore >= 30
-            ? "已加载近 30 天已完成单"
-            : `加载更早已完成单 (当前 ${state.daysBefore} 天)`
-        }
+  const redHtml = renderGroup("红灯", red, "bg-red", (t) => {
+    const hrs = formatDurationZh(t.overdue_hours || t.waiting_hours);
+    const wait = t.block_waiting_on ? ` · 在等 ${t.block_waiting_on}` : "";
+    return `${t.assignee_display} · 卡住 ${hrs}${wait}`;
+  });
+
+  const waitingHtml = renderGroup("等人", waiting, "bg-orange", (t) => {
+    const target = t.block_waiting_on === "user" || t.to_member === "user" ? "等你" : `等 ${t.assignee_display}`;
+    return `${target} · ${formatDurationZh(t.waiting_hours)}`;
+  });
+
+  const activeHtml = renderGroup("进行中", active, "bg-blue", (t) => {
+    const parts = [t.assignee_display];
+    if (t.steps_total > 0) parts.push(`第 ${t.current_step}/${t.steps_total} 步`);
+    if (t.eta) parts.push(`预计 ${formatMonthDay(t.eta, tz)}`);
+    return parts.join(" · ");
+  });
+
+  const queuedHtml = renderGroup("待开工", queued, "bg-orange", (t) => {
+    const parts = [t.assignee_display, statusLabel(t.status)];
+    if (t.eta) parts.push(`预计 ${formatMonthDay(t.eta, tz)}`);
+    return parts.join(" · ");
+  });
+
+  const deferredHtml = renderGroup("暂缓", deferred, "bg-gray", (t) =>
+    isPrereqTask(t) ? `等前置：${prereqDisplay(t)}` : "搁置",
+  );
+
+  const doneCountTotal = Math.max(done.length, lane.progress.done || 0);
+  const doneHtml = `
+    <div class="group">
+      <button type="button" class="row row-click" data-toggle-done="1" aria-expanded="${state.expandDone ? "true" : "false"}">
+        <span class="rb"><span class="rt">已完成</span></span>
+        <span class="rv">${doneCountTotal}</span>
+        ${CHEV_SVG}
       </button>
+      ${
+        state.expandDone
+          ? done
+              .map((t) =>
+                renderTaskRow(
+                  t,
+                  "bg-green",
+                  `${t.assignee_display} · 完成于 ${formatMonthDay(t.updated_at, tz)}`,
+                ),
+              )
+              .join("") +
+            (state.daysBefore < 30
+              ? `<button type="button" class="row row-click" data-load-more-done="1"><span class="rb"><span class="rs c-tBlue">加载更早已完成单（当前近 ${state.daysBefore} 天）</span></span></button>`
+              : "")
+          : ""
+      }
     </div>
+  `;
 
-    <section class="section-card">
-      <div class="section-header">
-        <h2 class="section-title">${esc(lane.name)}</h2>
-        <span class="mono-id">当前 ${esc(lane.current_milestone || "未归类")} · ${lane.progress.done}/${lane.progress.total}</span>
-      </div>
-      <div class="milestone-strip">
-        <button
-          type="button"
-          class="milestone-pill ${!selectedMilestone ? "is-selected" : ""}"
-          data-select-milestone=""
-        >全部里程碑</button>
-        ${(lane.versions || []).map((v) => renderMilestonePill(v, selectedMilestone)).join("")}
-      </div>
-
-      ${renderGroup("红灯 / 卡住超时", "pink", redTasks)}
-      ${renderGroup("等人 / 待拍板", "orange", waitingTasks)}
-      ${renderGroup("进行中", "blue", activeTasks)}
-      ${renderGroup("待开工", "orange", queuedTasks)}
-
-      ${
-        doneTasks.length > 0
-          ? `<details class="done-collapse">
-              <summary>
-                <span>已完成 (${doneTasks.length})</span>
-                <span>点击展开</span>
-              </summary>
-              <div class="cards-stack">
-                ${doneTasks.map((t) => renderTaskCard(t, tz)).join("")}
-              </div>
-            </details>`
-          : ""
-      }
-
-      ${
-        filteredTasks.length === 0
-          ? renderEmptyState("当前筛选条件下暂无任务")
-          : ""
-      }
-    </section>
+  return `
+    <h1 class="lt">${esc(displayName)}</h1>
+    ${kvHtml}
+    ${pillsHtml}
+    ${redHtml}
+    ${waitingHtml}
+    ${activeHtml}
+    ${queuedHtml}
+    ${deferredHtml}
+    ${doneHtml}
   `;
 }
 
+/* ===========================
+ * 04 / 11. MEMBERS VIEW
+ * =========================== */
+export function renderMembersView(membersData, nowData) {
+  if (!membersData) {
+    return `<div><h1 class="lt">成员</h1><p class="sub">正在加载...</p></div>`;
+  }
+
+  // Exclude pure viewer-only accounts defensively
+  const members = (membersData.members || []).filter((m) => {
+    const roles = Array.isArray(m.roles) ? m.roles : [];
+    return !(roles.length === 1 && roles[0] === "viewer");
+  });
+
+  const onCallMap = new Map();
+  for (const g of nowData?.waiting_on_call || []) {
+    onCallMap.set(g.member, g);
+  }
+
+  const working = [];
+  const onDemand = [];
+  const idleOrPaused = [];
+
+  for (const m of members) {
+    if (m.status === "paused" || m.status === "disabled") {
+      idleOrPaused.push(m);
+    } else if ((m.current_claims || []).length > 0) {
+      working.push(m);
+    } else if (onCallMap.has(m.id)) {
+      onDemand.push(m);
+    } else {
+      idleOrPaused.push(m);
+    }
+  }
+
+  const activeWorkingCount = working.length + onDemand.length;
+  const pausedCount = members.filter((m) => m.status === "paused" || m.status === "disabled").length;
+
+  const workingHtml =
+    working.length > 0
+      ? `
+    <div>
+      <p class="gh">在做</p>
+      <div class="group">
+        ${working
+          .map((m) => {
+            const c = m.current_claims[0];
+            const leaseCls =
+              c.lease_state === "expiring"
+                ? "c-tOrange"
+                : c.lease_state === "expired"
+                  ? "c-tRed"
+                  : "c-label";
+            return `
+              <button type="button" class="row av row-top row-click" data-open-task="${esc(c.job_id)}">
+                <span class="avc">${esc(avatarChar(m.display_name))}</span>
+                <span class="rb">
+                  <span class="rb-head">
+                    <span class="rt rt-bold">${esc(m.display_name)}</span>
+                    <span class="rs rs-15">7天 ${m.done_7d} 张</span>
+                  </span>
+                  <span class="rs">${esc(formatRoles(m.roles))}</span>
+                  <span class="rs ${leaseCls}">${esc(c.title)} · ${esc(formatLeaseCountdown(c.lease_expires_at, c.lease_state))}</span>
+                </span>
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+    </div>
+  `
+      : "";
+
+  const onDemandHtml =
+    onDemand.length > 0
+      ? `
+    <div>
+      <p class="gh">按需（要你叫才处理）</p>
+      <div class="group">
+        ${onDemand
+          .map((m) => {
+            const grp = onCallMap.get(m.id);
+            const firstId = grp?.items?.[0]?.job_id || "";
+            return `
+              <button type="button" class="row av row-top row-click" data-open-task="${esc(firstId)}">
+                <span class="avc">${esc(avatarChar(m.display_name))}</span>
+                <span class="rb">
+                  <span class="rb-head">
+                    <span class="rt rt-bold">${esc(m.display_name)}</span>
+                    <span class="rs rs-15">7天 ${m.done_7d} 张</span>
+                  </span>
+                  <span class="rs">${esc(formatRoles(m.roles))}</span>
+                  <span class="rs c-tBlue">${grp.count} 张等你叫 · 最早 ${esc(formatDurationZh(grp.oldest_waiting_hours))}</span>
+                </span>
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+    </div>
+  `
+      : "";
+
+  const idlePausedHtml = `
+    <div>
+      <p class="gh">空闲与暂停</p>
+      <div class="group">
+        ${
+          idleOrPaused.length === 0
+            ? `<div class="row"><span class="rb"><span class="rs">暂无空闲或暂停成员</span></span></div>`
+            : idleOrPaused
+                .map((m) => {
+                  const isPaused = m.status === "paused" || m.status === "disabled";
+                  const trialText = m.status === "trial" ? " · 试用" : "";
+                  if (isPaused) {
+                    return `
+                      <div class="row av">
+                        <span class="avc muted">${esc(avatarChar(m.display_name))}</span>
+                        <span class="rb">
+                          <span class="rt rt-bold c-l2">${esc(m.display_name)}</span>
+                          <span class="rs">${esc(formatRoles(m.roles))} · 暂停中</span>
+                        </span>
+                        <span class="tag n">暂停</span>
+                      </div>
+                    `;
+                  }
+                  return `
+                    <div class="row av">
+                      <span class="avc">${esc(avatarChar(m.display_name))}</span>
+                      <span class="rb">
+                        <span class="rt rt-bold">${esc(m.display_name)}</span>
+                        <span class="rs">${esc(formatRoles(m.roles))}${trialText} · 空闲</span>
+                      </span>
+                      <span class="rs rs-15">7天 ${m.done_7d} 张</span>
+                    </div>
+                  `;
+                })
+                .join("")
+        }
+      </div>
+      <p class="foot">“7天 N 张”按实际关单人统计，包括用回复关掉的单。只读查看账号不在名单里。</p>
+    </div>
+  `;
+
+  return `
+    <div>
+      <h1 class="lt">成员</h1>
+      <p class="sub">${activeWorkingCount} 人在做事 · ${pausedCount} 人暂停</p>
+    </div>
+    ${workingHtml}
+    ${onDemandHtml}
+    ${idlePausedHtml}
+  `;
+}
+
+/* ===========================
+ * 05 / 10. TASK DETAIL SHEET
+ * =========================== */
+export function renderDetailSheetContent(detail) {
+  const t = detail.task;
+  const tz = detail.timezone || "UTC";
+  const projName = normalizeProjectName(t.project);
+  const msName = normalizeMilestoneName(t.milestone);
+  const dotCls = isShelvedTask(t) || isPrereqTask(t) ? "bg-gray" : colorToDotClass(t.board_color);
+  const textCls = isShelvedTask(t) || isPrereqTask(t) ? "c-l2" : colorToTextClass(t.board_color);
+
+  let statusLineText = statusLabel(t.status);
+  if (t.status === "blocked") {
+    statusLineText = `卡住 ${formatDurationZh(t.overdue_hours || t.waiting_hours)}`;
+  } else if (t.board_color === "pink" && t.overdue_hours > 0) {
+    statusLineText = `超时 ${formatDurationZh(t.overdue_hours)}`;
+  }
+
+  const waitingSuffix = t.block_waiting_on ? `· 在等 ${t.block_waiting_on}` : "";
+  const stepPct =
+    t.steps_total > 0 ? Math.min(100, Math.round((t.current_step / t.steps_total) * 100)) : 0;
+
+  const etaHist = detail.eta_history || [];
+  const etaChangedText =
+    etaHist.length > 0
+      ? `${etaHist.length} 次（原 ${formatMonthDay(etaHist[0].eta, tz)}）`
+      : null;
+
+  const thread = detail.thread || [];
+  const threadHtml =
+    thread.length > 0
+      ? `
+    <div>
+      <p class="gh">回复链（只显示标题）</p>
+      <div class="group">
+        ${thread
+          .map((n) => {
+            const route = n.to_member ? `${n.from_member} → ${n.to_member}` : n.from_member;
+            return `
+              <button type="button" class="row row-click" data-open-task="${esc(n.job_id)}">
+                <span class="rb">
+                  <span class="rt rt-15">${esc(n.title)}</span>
+                  <span class="rs">${esc(route)} · ${esc(typeLabel(n.type))}</span>
+                </span>
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+    </div>
+  `
+      : "";
+
+  const formatAuditText = (ev) => {
+    const p = ev.payload || {};
+    if (ev.action === "submit") return "创建任务";
+    if (ev.action === "acknowledge") return "签收";
+    if (ev.action === "start" || ev.action === "takeover") return "领取";
+    if (ev.action === "close") return "完成关单";
+    if (p.status === "blocked") {
+      return p.block_waiting_on ? `卡住，在等 ${p.block_waiting_on}` : "标记卡住";
+    }
+    const parts = [];
+    if (typeof p.current_step === "number") parts.push(`进度到第 ${p.current_step} 步`);
+    if (p.eta) parts.push(`改期到 ${formatMonthDay(p.eta, tz)}`);
+    if (parts.length > 0) return parts.join("，");
+    return ev.action;
+  };
+
+  const eventDotCls = (ev) => {
+    const p = ev.payload || {};
+    if (p.status === "blocked" || ev.action === "patrol_alert") return "bg-red";
+    if (ev.action === "close" || p.status === "done") return "bg-green";
+    if (ev.action === "update_progress" || p.status === "in_progress") return "bg-blue";
+    return "bg-gray";
+  };
+
+  const events = [...(detail.events || [])].reverse().slice(0, 12);
+  const eventsHtml =
+    events.length > 0
+      ? `
+    <div>
+      <p class="gh">经过</p>
+      <div class="group tl-group">
+        ${events
+          .map(
+            (ev) => `
+          <div class="tl-item">
+            <span class="tl-dot ${eventDotCls(ev)}"></span>
+            <span class="rb">
+              <span class="tl-text">${esc(formatAuditText(ev))}</span>
+              <span class="rs">${esc(formatEventTime(ev.at, tz))} · ${esc(ev.actor)}</span>
+            </span>
+          </div>`,
+          )
+          .join("")}
+      </div>
+    </div>
+  `
+      : "";
+
+  return `
+    <div>
+      <h2 class="detail-h2">${esc(t.title)}</h2>
+      <div class="detail-status-line">
+        <span class="dot ${dotCls}"></span>
+        <span class="detail-status-text ${textCls}">${esc(statusLineText)}</span>
+        ${waitingSuffix ? `<span class="rs rs-15">${esc(waitingSuffix)}</span>` : ""}
+      </div>
+      ${t.block_reason ? `<p class="detail-block-reason">卡住原因：${esc(t.block_reason)}</p>` : ""}
+    </div>
+
+    <div class="detail-copy-grid">
+      <button type="button" class="tint tint-lg" data-copy-raw="${esc(t.job_id)}">复制单号</button>
+      <button type="button" class="tint tint-lg" data-copy-raw="${esc(`请处理队列单 ${t.job_id}：${t.title}`)}">复制一句话</button>
+    </div>
+
+    <div class="group">
+      <div class="row"><span class="rb"><span class="rs">项目</span></span><span class="rv c-label">${esc(msName ? `${projName} · ${msName}` : projName)}</span></div>
+      <div class="row"><span class="rb"><span class="rs">负责人</span></span><span class="rv c-label">${esc(t.assignee_display)}</span></div>
+      ${
+        t.steps_total > 0
+          ? `<div class="row step-row">
+              <span class="step-row-head"><span class="rs">步骤</span><span class="step-val">第 ${t.current_step} / ${t.steps_total} 步</span></span>
+              <span class="bar bar-flat"><span class="barf" data-pct="${stepPct}"></span></span>
+            </div>`
+          : ""
+      }
+      <div class="row"><span class="rb"><span class="rs">预计完成</span></span><span class="rv c-label">${esc(t.eta ? formatMonthDayTime(t.eta, tz) : "未设定")}</span></div>
+      ${etaChangedText ? `<div class="row"><span class="rb"><span class="rs">改过期</span></span><span class="rv">${esc(etaChangedText)}</span></div>` : ""}
+    </div>
+
+    ${threadHtml}
+    ${eventsHtml}
+  `;
+}
+
+/* ===========================
+ * 06. SEARCH RESULTS
+ * =========================== */
+export function renderSearchResults(items, searchState) {
+  const q = (searchState.query || "").trim();
+  const filtered = items.filter((item) => {
+    if (!searchState.showReceipts && (item.type === "receipt" || item.type === "notice")) {
+      return false;
+    }
+    if (searchState.type) {
+      if (searchState.type === "ruling") {
+        if (item.type !== "ruling" && item.type !== "ruling_request") return false;
+      } else if (item.type !== searchState.type) {
+        return false;
+      }
+    }
+    if (searchState.project && normalizeProjectName(item.project) !== searchState.project) {
+      return false;
+    }
+    if (searchState.member) {
+      const m = searchState.member;
+      if (item.claimed_by !== m && item.to_member !== m && item.from_member !== m) return false;
+    }
+    if (q) {
+      const ql = q.toLowerCase();
+      if (
+        !(item.title || "").toLowerCase().includes(ql) &&
+        !(item.job_id || "").toLowerCase().includes(ql)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    const emptyMsg = q ? `没有找到“${q}”，试试单号` : "暂无匹配结果";
+    return `
+      <div class="group">
+        <div class="row"><span class="rb"><span class="rs">${esc(emptyMsg)}</span></span></div>
+      </div>
+      <p class="foot">搜索只匹配标题和单号。筛选条件会记在这台设备上，下次打开保留。</p>
+    `;
+  }
+
+  return `
+    <p class="gh">${filtered.length} 条结果</p>
+    <div class="group">
+      ${filtered
+        .slice(0, 40)
+        .map((item) => {
+          const dotCls = colorToDotClass(item.board_color);
+          const proj = normalizeProjectName(item.project);
+          return `
+            <button type="button" class="row ind row-click" data-open-task="${esc(item.job_id)}">
+              <span class="dot ${dotCls}"></span>
+              <span class="rb">
+                <span class="rt">${highlightMatch(item.title, q)}</span>
+                <span class="rs">${highlightMatch(item.job_id, q)} · ${esc(proj)} · ${esc(typeLabel(item.type))} · ${esc(item.assignee_display)}</span>
+              </span>
+              ${CHEV_SVG}
+            </button>
+          `;
+        })
+        .join("")}
+    </div>
+    <p class="foot">搜索只匹配标题和单号。筛选条件会记在这台设备上，下次打开保留。</p>
+  `;
+}
+
+/* ===========================
+ * BOARD VIEW (preserved v1 dual-view)
+ * =========================== */
 export function renderBoardView(boardData, state) {
   if (!boardData) {
-    return `<section class="section-card">${renderEmptyState("正在加载白板数据...")}</section>`;
+    return `<div><h1 class="lt">白板</h1><p class="sub">正在加载...</p></div>`;
   }
 
   const tz = boardData.timezone || "UTC";
-  const filters = state.filters;
   const days = boardData.timeline?.days || [];
   const today = boardData.today;
-  const mode = state.boardMode; // "agenda" | "canvas"
+  const mode = state.boardMode;
+  const lanes = (boardData.projects || []).filter((p) => (p.tasks || []).length > 0);
 
-  const lanes = (boardData.projects || [])
-    .filter((p) => !filters.project || p.name === filters.project)
-    .map((p) => ({
-      ...p,
-      tasks: (p.tasks || []).filter((t) => matchesGlobalFilter(t, filters)),
-    }))
-    .filter((p) => p.tasks.length > 0);
-
-  const toolbar = `
+  const header = `
+    <div>
+      <h1 class="lt">白板</h1>
+      <p class="sub">${esc(formatDateWeekday(today, tz))}</p>
+    </div>
     <div class="board-toolbar">
-      <div class="segmented" role="tablist" aria-label="白板视图切换">
-        <button type="button" class="seg-btn ${mode === "agenda" ? "is-active" : ""}" data-board-mode="agenda">日程</button>
-        <button type="button" class="seg-btn ${mode === "canvas" ? "is-active" : ""}" data-board-mode="canvas">画布</button>
+      <div class="seg" role="tablist" aria-label="白板视图切换">
+        <button type="button" class="segi ${mode === "agenda" ? "on" : ""}" data-board-mode="agenda">日程</button>
+        <button type="button" class="segi ${mode === "canvas" ? "on" : ""}" data-board-mode="canvas">画布</button>
       </div>
-      <button type="button" class="btn btn-sm" data-load-more-done="1">
+      <button type="button" class="tint tint-sm" data-load-more-done="1">
         ${state.daysBefore >= 30 ? "窗口已达 30 天" : `向前扩展 (${state.daysBefore} 天)`}
       </button>
     </div>
   `;
 
   if (lanes.length === 0) {
-    return `${toolbar}<section class="section-card">${renderEmptyState("当前筛选条件下白板为空")}</section>`;
+    return `${header}<div class="group"><div class="row"><span class="rb"><span class="rs">白板暂无任务</span></span></div></div>`;
   }
 
   if (mode === "agenda") {
-    const allTasks = lanes.flatMap((l) => l.tasks);
+    const allTasks = lanes.flatMap((l) => l.tasks || []);
     const byDate = new Map();
-    for (const task of allTasks) {
-      const dateKey = task.target_date || today;
-      const list = byDate.get(dateKey) || [];
-      list.push(task);
-      byDate.set(dateKey, list);
+    for (const t of allTasks) {
+      const k = t.target_date || today;
+      const arr = byDate.get(k) || [];
+      arr.push(t);
+      byDate.set(k, arr);
     }
-    const sortedDates = [...byDate.keys()].sort();
+    const dates = [...byDate.keys()].sort();
     return `
-      ${toolbar}
-      ${sortedDates
-        .map((dateStr) => {
-          const list = byDate.get(dateStr) || [];
-          const isToday = dateStr === today;
+      ${header}
+      ${dates
+        .map((d) => {
+          const list = byDate.get(d) || [];
+          const label = d === today ? `${formatMonthDay(d, tz)} · 今天` : formatMonthDay(d, tz);
           return `
-            <section class="agenda-day">
-              <div class="agenda-day-header">
-                <span>${esc(dateStr)}</span>
-                ${isToday ? `<span class="today-chip">今天</span>` : ""}
-                <span class="mono-id">(${list.length})</span>
+            <div>
+              <p class="gh">${esc(label)} · ${list.length}</p>
+              <div class="group">
+                ${list
+                  .map(
+                    (t) => `
+                  <button type="button" class="row ind row-click" data-open-task="${esc(t.job_id)}">
+                    <span class="dot ${colorToDotClass(t.board_color)}"></span>
+                    <span class="rb">
+                      <span class="rt">${esc(t.title)}</span>
+                      <span class="rs">${esc(normalizeProjectName(t.project))} · ${esc(t.assignee_display)} · ${esc(statusLabel(t.status))}</span>
+                    </span>
+                    ${CHEV_SVG}
+                  </button>`,
+                  )
+                  .join("")}
               </div>
-              <div class="cards-stack">
-                ${list.map((t) => renderTaskCard(t, tz)).join("")}
-              </div>
-            </section>
+            </div>
           `;
         })
         .join("")}
     `;
   }
 
-  // Canvas view: timeline header + today vertical highlight + project swimlanes
-  const colCount = days.length;
+  // Canvas view
   return `
-    ${toolbar}
+    ${header}
     <div class="board-canvas-scroll" aria-label="项目时间轴白板">
-      <div class="canvas-grid" data-canvas-cols="${colCount}">
+      <div class="canvas-grid" data-canvas-cols="${days.length}">
         <div class="canvas-header-row" data-canvas-row="1">
           <div class="canvas-lane-col">项目泳道</div>
           ${days
             .map(
-              (d) => `
-            <div class="canvas-day-col ${d === today ? "is-today" : ""}">
-              ${esc(d.slice(5))}
-              ${d === today ? "<div>今天</div>" : ""}
-            </div>`,
+              (d) => `<div class="canvas-day-col ${d === today ? "is-today" : ""}">${esc(d.slice(5))}${d === today ? "<div>今天</div>" : ""}</div>`,
             )
             .join("")}
         </div>
@@ -571,37 +1049,36 @@ export function renderBoardView(boardData, state) {
             const firstDay = days[0] || today;
             const lastDay = days[days.length - 1] || today;
             const bucketByDay = new Map(days.map((d) => [d, []]));
-            for (const task of lane.tasks) {
-              let col = task.target_date || today;
+            for (const t of lane.tasks || []) {
+              let col = t.target_date || today;
               if (col < firstDay) col = firstDay;
               if (col > lastDay) col = lastDay;
               if (!bucketByDay.has(col)) col = today;
               const arr = bucketByDay.get(col);
-              if (arr) arr.push(task);
+              if (arr) arr.push(t);
             }
+            const ms = normalizeMilestoneName(lane.current_milestone);
             return `
               <div class="canvas-lane-row" data-canvas-row="1">
                 <div class="canvas-lane-col">
-                  <div>${esc(lane.name)}</div>
-                  <div class="project-row-meta">${esc(lane.current_milestone || "未归类")} · ${lane.progress.done}/${lane.progress.total}</div>
+                  <div>${esc(normalizeProjectName(lane.name))}</div>
+                  <div class="rs">${esc(ms ? `${ms} · ` : "")}${lane.progress.done}/${lane.progress.total}</div>
                 </div>
                 ${days
-                  .map((d) => {
-                    const cellTasks = bucketByDay.get(d) || [];
-                    return `
-                      <div class="canvas-cell ${d === today ? "is-today" : ""}">
-                        ${cellTasks
-                          .map(
-                            (t) => `
-                          <button type="button" class="canvas-card ${esc(t.board_color)}" data-open-task="${esc(t.job_id)}">
-                            <div class="canvas-card-title">${esc(t.title)}</div>
-                            <div class="canvas-card-sub">${esc(t.assignee_display)} · ${esc(statusLabel(t.status))}</div>
-                          </button>`,
-                          )
-                          .join("")}
-                      </div>
-                    `;
-                  })
+                  .map(
+                    (d) => `
+                  <div class="canvas-cell ${d === today ? "is-today" : ""}">
+                    ${(bucketByDay.get(d) || [])
+                      .map(
+                        (t) => `
+                      <button type="button" class="canvas-card ${esc(t.board_color)}" data-open-task="${esc(t.job_id)}">
+                        <div class="canvas-card-title">${esc(t.title)}</div>
+                        <div class="canvas-card-sub">${esc(t.assignee_display)} · ${esc(statusLabel(t.status))}</div>
+                      </button>`,
+                      )
+                      .join("")}
+                  </div>`,
+                  )
                   .join("")}
               </div>
             `;
@@ -609,224 +1086,5 @@ export function renderBoardView(boardData, state) {
           .join("")}
       </div>
     </div>
-  `;
-}
-
-export function renderMembersView(membersData, state) {
-  if (!membersData) {
-    return `<section class="section-card">${renderEmptyState("正在加载成员状态...")}</section>`;
-  }
-
-  const filters = state.filters;
-  const members = (membersData.members || []).filter((m) => {
-    if (filters.member && m.id !== filters.member) return false;
-    if (filters.search) {
-      const q = filters.search.toLowerCase();
-      if (
-        !m.display_name.toLowerCase().includes(q) &&
-        !m.id.toLowerCase().includes(q)
-      ) {
-        return false;
-      }
-    }
-    return true;
-  });
-
-  if (members.length === 0) {
-    return `<section class="section-card">${renderEmptyState("未找到匹配成员")}</section>`;
-  }
-
-  return `
-    <div class="members-grid">
-      ${members
-        .map((m) => {
-          const statusColor =
-            m.status === "active"
-              ? "green"
-              : m.status === "trial"
-                ? "blue"
-                : m.status === "paused"
-                  ? "orange"
-                  : "pink";
-          return `
-            <article class="member-card">
-              <div class="member-head">
-                <div>
-                  <div class="member-name">${esc(m.display_name)}</div>
-                  <div class="mono-id">${esc(m.id)} · ${esc((m.roles || []).join(", ") || "成员")}</div>
-                </div>
-                ${renderStatusBadge(statusColor, memberStatusLabel(m.status))}
-              </div>
-              <div class="member-stats">
-                <span>近 7 天完成任务：<strong>${m.done_7d}</strong></span>
-                <span>最近活跃：${esc(m.last_active_at ? formatRelativeTime(m.last_active_at) : "暂无记录")}</span>
-              </div>
-              ${
-                m.current_claims.length === 0
-                  ? renderEmptyState("当前未领取进行中任务")
-                  : m.current_claims
-                      .map((c) => {
-                        const leaseColor =
-                          c.lease_state === "ok"
-                            ? "green"
-                            : c.lease_state === "expiring"
-                              ? "orange"
-                              : "pink";
-                        return `
-                          <button type="button" class="claim-row" data-open-task="${esc(c.job_id)}">
-                            <div class="compact-row-main">
-                              <div class="compact-row-title">${esc(c.title)}</div>
-                              <div class="compact-row-sub">${esc(c.project)} · ${esc(statusLabel(c.status))}</div>
-                            </div>
-                            ${renderStatusBadge(leaseColor, leaseStateLabel(c.lease_state))}
-                          </button>
-                        `;
-                      })
-                      .join("")
-              }
-            </article>
-          `;
-        })
-        .join("")}
-    </div>
-  `;
-}
-
-export function renderDetailSheetContent(detail) {
-  const t = detail.task;
-  const tz = detail.timezone || "UTC";
-
-  const stepsHtml =
-    t.steps && t.steps.length > 0
-      ? `<div class="detail-block">
-          <h3>步骤进度 (${t.current_step}/${t.steps.length})</h3>
-          <ol class="step-list">
-            ${t.steps
-              .map((label, idx) => {
-                const cls =
-                  idx < t.current_step
-                    ? "is-done"
-                    : idx === t.current_step && t.status !== "done"
-                      ? "is-current"
-                      : "";
-                return `<li class="step-item ${cls}">${idx + 1}. ${esc(label)}</li>`;
-              })
-              .join("")}
-          </ol>
-        </div>`
-      : "";
-
-  const etaHistoryHtml =
-    detail.eta_history && detail.eta_history.length > 0
-      ? `<div class="detail-block">
-          <h3>ETA 改期记录 (${detail.eta_history.length})</h3>
-          <ul class="timeline-list">
-            ${detail.eta_history
-              .map(
-                (h) => `
-              <li class="timeline-item">
-                <strong>${esc(formatShortDate(h.eta, tz))}</strong>
-                · 由 ${esc(h.changed_by)} 修改于 ${esc(formatRelativeTime(h.changed_at))}
-              </li>`,
-              )
-              .join("")}
-          </ul>
-        </div>`
-      : "";
-
-  const threadHtml =
-    detail.thread && detail.thread.length > 1
-      ? `<div class="detail-block">
-          <h3>回复链 (${detail.thread.length})</h3>
-          <div class="compact-list">
-            ${detail.thread
-              .map(
-                (node) => `
-              <button
-                type="button"
-                class="thread-btn ${node.job_id === t.job_id ? "is-current" : ""}"
-                data-open-task="${esc(node.job_id)}"
-              >
-                <span>${"↳ ".repeat(Math.min(node.depth, 4))}${esc(node.title)}</span>
-                <span class="type-pill">${esc(typeLabel(node.type))}</span>
-              </button>`,
-              )
-              .join("")}
-          </div>
-        </div>`
-      : "";
-
-  const eventsHtml =
-    detail.events && detail.events.length > 0
-      ? `<div class="detail-block">
-          <h3>流转经过 (${detail.events.length})</h3>
-          <ul class="timeline-list">
-            ${detail.events
-              .slice(-12)
-              .reverse()
-              .map((ev) => {
-                const summaryPairs = Object.entries(ev.payload || {})
-                  .map(([k, v]) => `${k}=${v}`)
-                  .join(" · ");
-                return `
-                  <li class="timeline-item">
-                    <strong>${esc(ev.action)}</strong> · ${esc(ev.actor)} · ${esc(formatShortDate(ev.at, tz))}
-                    ${summaryPairs ? `<div class="compact-row-sub">${esc(summaryPairs)}</div>` : ""}
-                  </li>
-                `;
-              })
-              .join("")}
-          </ul>
-        </div>`
-      : "";
-
-  return `
-    <div>
-      <h2 id="detail-title" class="detail-title">${esc(t.title)}</h2>
-      <div class="task-card-line2">
-        ${renderStatusBadge(t.board_color, statusLabel(t.status))}
-        <span>${esc(t.project)} / ${esc(t.milestone)}</span>
-        ${t.auto_ok ? `<span class="type-pill">auto_ok</span>` : ""}
-      </div>
-    </div>
-
-    <div class="detail-actions">
-      <button type="button" class="btn" data-copy-id="${esc(t.job_id)}">复制单号</button>
-      <button
-        type="button"
-        class="btn btn-primary"
-        data-copy-sentence="${esc(t.job_id)}"
-        data-copy-title="${esc(t.title)}"
-      >复制成一句话</button>
-    </div>
-
-    ${
-      t.block_reason
-        ? `<div class="form-error">
-            <strong>卡住原因：</strong>${esc(t.block_reason)}
-            ${t.block_waiting_on ? `（在等：${esc(t.block_waiting_on)}）` : ""}
-          </div>`
-        : ""
-    }
-
-    ${
-      t.alerts
-        ? `<div class="form-error">
-            <strong>当前告警：</strong>${esc(t.alerts.categories.map(categoryLabel).join(" / "))}
-          </div>`
-        : ""
-    }
-
-    <div class="detail-meta-grid">
-      <div><span class="detail-meta-label">负责人</span>${esc(t.assignee_display)}</div>
-      <div><span class="detail-meta-label">发起人</span>${esc(t.from_member)}</div>
-      <div><span class="detail-meta-label">ETA</span>${esc(formatShortDate(t.eta, tz))}</div>
-      <div><span class="detail-meta-label">最近更新</span>${esc(formatRelativeTime(t.updated_at))}</div>
-    </div>
-
-    ${stepsHtml}
-    ${etaHistoryHtml}
-    ${threadHtml}
-    ${eventsHtml}
   `;
 }
