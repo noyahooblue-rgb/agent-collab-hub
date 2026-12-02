@@ -16,7 +16,7 @@ import {
 import { HubError, type Env } from "./types.ts";
 
 const STRICT_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors *; form-action 'none'";
 
 function applySecurityHeaders(headers: Headers): void {
   headers.set("content-security-policy", STRICT_CSP);
