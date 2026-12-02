@@ -551,7 +551,11 @@ export function renderProjectDetailView(boardData, nowData, state) {
   });
 
   const deferredHtml = renderGroup("暂缓", deferred, "bg-gray", (t) =>
-    isPrereqTask(t) ? `等前置：${prereqDisplay(t)}` : "搁置",
+    isShelvedTask(t)
+      ? t.shelved_at
+        ? `搁置 · ${formatMonthDayTime(t.shelved_at, tz)}`
+        : "搁置"
+      : `等前置：${prereqDisplay(t)}`,
   );
 
   const doneCountTotal = Math.max(done.length, lane.progress.done || 0);
@@ -761,7 +765,9 @@ export function renderDetailSheetContent(detail) {
   const textCls = isShelvedTask(t) || isPrereqTask(t) ? "c-l2" : colorToTextClass(t.board_color);
 
   let statusLineText = statusLabel(t.status);
-  if (isPrereqTask(t)) {
+  if (isShelvedTask(t)) {
+    statusLineText = t.shelved_at ? `搁置 · ${formatMonthDayTime(t.shelved_at, tz)}` : "搁置";
+  } else if (isPrereqTask(t)) {
     statusLineText = `等前置：${prereqDisplay(t)}`;
   } else if (t.status === "blocked") {
     statusLineText = `卡住 ${formatDurationZh(t.overdue_hours || t.waiting_hours)}`;

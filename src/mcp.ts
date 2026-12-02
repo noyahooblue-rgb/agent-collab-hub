@@ -151,6 +151,15 @@ export const MCP_TOOLS = [
         block_reason: { type: "string" },
         block_waiting_on: { type: "string" },
         unblock: { type: "boolean" },
+        shelved: {
+          type: "boolean",
+          description:
+            "Set true to shelve an open job (authorized members only via SHELVE_ALLOWED_MEMBERS), or false to unshelve.",
+        },
+        shelved_reason: {
+          type: "string",
+          description: "Optional queue-internal reason when shelving a job (never exposed in space/board APIs).",
+        },
       },
       required: ["job_id"],
     },
