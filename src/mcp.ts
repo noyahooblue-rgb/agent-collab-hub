@@ -37,6 +37,11 @@ export const MCP_TOOLS = [
         to_role: { type: "string" },
         type: { type: "string", enum: [...JOB_TYPES] },
         priority: { type: "string", enum: [...JOB_PRIORITIES] },
+        auto_ok: {
+          description:
+            "Server-enforced auto-execution flag (boolean or 0/1). Only authorized roles/members may set; unauthorized callers are rejected.",
+          type: ["boolean", "integer"],
+        },
         steps: { type: "array", items: { type: "string", minLength: 1 } },
         current_step: { type: "integer", minimum: 0 },
         eta: { type: "string" },
@@ -62,6 +67,11 @@ export const MCP_TOOLS = [
         to_role: { type: "string" },
         type: { type: "string", enum: [...JOB_TYPES] },
         priority: { type: "string", enum: [...JOB_PRIORITIES] },
+        auto_ok: {
+          description:
+            "Server-enforced auto-execution flag (boolean or 0/1). Only authorized roles/members may set; unauthorized callers are rejected.",
+          type: ["boolean", "integer"],
+        },
         steps: { type: "array", items: { type: "string", minLength: 1 } },
       },
       required: ["job_id", "title", "details"],
@@ -80,6 +90,7 @@ export const MCP_TOOLS = [
         from_member: { type: "string" },
         to_member: { type: "string" },
         to_role: { type: "string" },
+        auto_ok: { type: ["boolean", "integer"] },
         limit: { type: "integer", minimum: 1, maximum: 50 },
       },
     },
@@ -188,9 +199,9 @@ async function dispatchTool(
 ): Promise<unknown> {
   switch (toolName) {
     case "submit_task":
-      return submitTask(env.DB, actor, args);
+      return submitTask(env.DB, env, actor, args);
     case "reply_task":
-      return replyTask(env.DB, actor, args);
+      return replyTask(env.DB, env, actor, args);
     case "list_tasks":
       return listTasks(env.DB, args);
     case "get_task_result":

@@ -24,6 +24,7 @@ function makeJob(overrides: Partial<JobRow> = {}): JobRow {
     type: "task",
     reply_to: null,
     priority: "normal",
+    auto_ok: 0,
     steps: '["步骤一"]',
     current_step: 0,
     eta: null,

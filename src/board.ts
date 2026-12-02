@@ -61,6 +61,7 @@ export interface BoardTaskCard {
   status: JobStatus;
   board_color: BoardColor;
   priority: JobPriority;
+  auto_ok: 0 | 1;
   project: string;
   milestone: string;
   from_member: string;
@@ -471,6 +472,7 @@ export async function buildBoardData(
       status: job.status,
       board_color: boardColor,
       priority: job.priority,
+      auto_ok: job.auto_ok ? 1 : 0,
       project: projectName,
       milestone: milestoneName,
       from_member: job.from_member,

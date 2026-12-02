@@ -48,6 +48,7 @@ Worker（单体）
 | type | TEXT | task / receipt / delivery / ruling_request / ruling / stuck / notice |
 | reply_to | TEXT NULL | 所回复消息 id（提交时自动关闭原消息） |
 | priority | TEXT | normal / urgent |
+| auto_ok | INTEGER | 0 / 1（默认 0）；仅授权角色/成员提交时可打，其他成员带参一律拒绝，提交后不可补打 |
 | steps | TEXT(JSON) NULL | 步骤清单；current_step INTEGER |
 | eta | TEXT NULL | 预计完成（ISO）；变更走 eta_history |
 | claimed_by / claimed_at / lease_expires_at | TEXT NULL | 领取人 / 领取时间 / 租约到期（见 §5） |
@@ -101,7 +102,7 @@ hash（SHA-256 十六进制，唯一）、member_id、label、disabled、created
 - **返回字段表（`contract_version: "v1"`）**：
   - 顶层：`contract_version`、`generated_at`、`timezone`、`today`、`timeline`（`start_date`/`end_date`/`days`）、`filters`、`summary`（`projects`/`tasks_total`/`by_color`/`active_alerts`）、`projects`、`alerts`（`jobs` / `system`）；
   - `projects[]`：`name`、`current_milestone`、`progress`（`done`/`total`）、`next_delivery_date`、`waiting_on_user`、`versions[]`（`name`/`status`: `released|in_progress|planned`/`target_date`/`done`/`total`）、`tasks[]`；
-  - `tasks[]`：`job_id`、`title`、`type`、`status`、`board_color`（`green`/`blue`/`orange`/`pink`）、`priority`、`project`、`milestone`、`from_member`、`to_member`、`to_role`、`assignee_display`、`claimed_by`、`lease_expires_at`、`steps_total`、`current_step`、`eta`、`target_date`、`overdue_hours`、`waiting_hours`、`block_reason`、`block_waiting_on`、`created_at`、`updated_at`、`alerts`（合并后的单据巡检告警或 `null`）、`thread[]`（回复链摘要，无正文）、`timeline_events[]`（审计摘要，无正文）。
+  - `tasks[]`：`job_id`、`title`、`type`、`status`、`board_color`（`green`/`blue`/`orange`/`pink`）、`priority`、`auto_ok`（`0`/`1`）、`project`、`milestone`、`from_member`、`to_member`、`to_role`、`assignee_display`、`claimed_by`、`lease_expires_at`、`steps_total`、`current_step`、`eta`、`target_date`、`overdue_hours`、`waiting_hours`、`block_reason`、`block_waiting_on`、`created_at`、`updated_at`、`alerts`（合并后的单据巡检告警或 `null`）、`thread[]`（回复链摘要，无正文）、`timeline_events[]`（审计摘要，无正文）。
 - **巡检双响合并口径（接口层合并）**：同一单同时命中多类活跃 `patrol_state` 告警（如同时命中 `stuck` 与 `awaiting_approval`）时，在 `GET /api/board.json` 接口层按 `job_id` 合并为单条 `MergedJobAlert`（`categories[]` 按严重度 `stuck > delivery_failing > awaiting_approval > queue_held` 排序、`primary_category` 取最高严重度、`priority` 任一为 `urgent` 则取 `urgent`、`summaries[]` 去重汇总、`merged_count` 记命中数），同时挂在对应任务卡的 `alerts` 与顶层 `alerts.jobs[]`；系统级告警（`webhook:outbound`、`queue:delivery_failures`）单列于 `alerts.system[]`。
 - milestone 可由 `start_task` / `update_task_progress` 补填。
 
