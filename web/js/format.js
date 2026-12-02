@@ -62,7 +62,12 @@ export function isPrereqTask(task) {
   if (!task || task.status !== "blocked") return false;
   if (task.waiting_on_prereq || task.prereq_title) return true;
   const w = String(task.block_waiting_on || "").trim();
-  return /^(前置[:：]|task[:：]|job[:：]|prereq[:：])/i.test(w);
+  if (!w) return false;
+  const lower = w.toLowerCase();
+  if (lower === "user" || lower === "approver" || lower === "reviewer" || lower === "architect") {
+    return false;
+  }
+  return task.board_color !== "pink";
 }
 
 export function prereqDisplay(task) {

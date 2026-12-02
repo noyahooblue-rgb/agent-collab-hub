@@ -244,7 +244,7 @@ describe("agent-collab-hub slice 4 (/api/board.json auth, filters, double-alert 
     expect(stuckCard.alerts?.merged_count).toBe(2);
 
     const unclassifiedCard = chaoxi.tasks.find((t) => t.job_id === "brd00004")!;
-    expect(unclassifiedCard.milestone).toBe("未归类");
+    expect(unclassifiedCard.milestone).toBe("");
 
     const xingtu = board.projects.find((p) => p.name === "星图")!;
     const doneCard = xingtu.tasks.find((t) => t.job_id === "brd00001")!;
