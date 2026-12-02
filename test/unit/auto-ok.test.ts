@@ -12,13 +12,16 @@ describe("auto_ok permission & input validation", () => {
     expect(() => parseAutoOkInput("1")).toThrow(/boolean or 0\/1/);
   });
 
-  it("enforces role-based default and optional AUTO_OK_MEMBERS allowlist", () => {
-    const defaultEnv = {} as Env;
-    expect(canMemberSetAutoOk({ id: "azhan", roles: ["coordinator"] }, defaultEnv)).toBe(true);
-    expect(canMemberSetAutoOk({ id: "zhixia", roles: ["reviewer"] }, defaultEnv)).toBe(true);
-    expect(canMemberSetAutoOk({ id: "xiaoman", roles: ["developer"] }, defaultEnv)).toBe(false);
+  it("fails closed when AUTO_OK_MEMBERS is unset/empty and allows only listed member IDs", () => {
+    const unsetEnv = {} as Env;
+    expect(canMemberSetAutoOk({ id: "azhan", roles: ["coordinator"] }, unsetEnv)).toBe(false);
+    expect(canMemberSetAutoOk({ id: "zhixia", roles: ["reviewer"] }, unsetEnv)).toBe(false);
+    expect(canMemberSetAutoOk({ id: "xiaoman", roles: ["developer"] }, unsetEnv)).toBe(false);
 
-    const strictEnv = { AUTO_OK_MEMBERS: "azhan,zhixia" } as Env;
+    const emptyEnv = { AUTO_OK_MEMBERS: "  ,  " } as Env;
+    expect(canMemberSetAutoOk({ id: "azhan", roles: ["coordinator"] }, emptyEnv)).toBe(false);
+
+    const strictEnv = { AUTO_OK_MEMBERS: "azhan, zhixia" } as Env;
     expect(canMemberSetAutoOk({ id: "azhan", roles: ["developer"] }, strictEnv)).toBe(true);
     expect(canMemberSetAutoOk({ id: "zhixia", roles: ["developer"] }, strictEnv)).toBe(true);
     expect(canMemberSetAutoOk({ id: "qinghe", roles: ["coordinator"] }, strictEnv)).toBe(false);

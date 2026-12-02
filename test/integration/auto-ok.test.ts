@@ -308,4 +308,65 @@ describe("agent-collab-hub phase 3 slice A (auto_ok server-enforced flag)", () =
     expect(marked2?.auto_ok).toBe(1);
     expect(unmarked?.auto_ok).toBe(0);
   });
+
+  it("fails closed (403 FORBIDDEN for everyone) when AUTO_OK_MEMBERS is unset", async () => {
+    const closedPort = 18794;
+    const closedBaseUrl = `http://127.0.0.1:${closedPort}`;
+    const closedProc = spawn(
+      process.execPath,
+      [
+        WRANGLER_JS,
+        "dev",
+        "--local",
+        "--persist-to",
+        persistDir,
+        "--port",
+        String(closedPort),
+        "--ip",
+        "127.0.0.1",
+      ],
+      { cwd: ROOT, stdio: "ignore" },
+    );
+
+    try {
+      await waitForHealth(closedBaseUrl);
+
+      // Even coordinator & reviewer members are rejected with 403 when AUTO_OK_MEMBERS is not configured
+      const coordAttempt = await callTool(
+        closedBaseUrl,
+        "submit_task",
+        {
+          title: "未配置白名单时尝试打标",
+          details: "应 fail-closed 返回 403",
+          project: "星图",
+          to_member: "xiaoman",
+          type: "task",
+          steps: ["步骤一"],
+          auto_ok: true,
+        },
+        TOKENS.coordinator,
+      );
+      expect(coordAttempt.isError).toBe(true);
+      expect(coordAttempt.payload?.error).toBe("FORBIDDEN");
+
+      const reviewerAttempt = await callTool(
+        closedBaseUrl,
+        "submit_task",
+        {
+          title: "未配置白名单时评审尝试打标",
+          details: "应 fail-closed 返回 403",
+          project: "星图",
+          to_member: "xiaoman",
+          type: "task",
+          steps: ["步骤一"],
+          auto_ok: 1,
+        },
+        TOKENS.reviewer,
+      );
+      expect(reviewerAttempt.isError).toBe(true);
+      expect(reviewerAttempt.payload?.error).toBe("FORBIDDEN");
+    } finally {
+      killProc(closedProc);
+    }
+  });
 });

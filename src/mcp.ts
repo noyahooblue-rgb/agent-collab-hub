@@ -39,7 +39,7 @@ export const MCP_TOOLS = [
         priority: { type: "string", enum: [...JOB_PRIORITIES] },
         auto_ok: {
           description:
-            "Server-enforced auto-execution flag (boolean or 0/1). Only authorized roles/members may set; unauthorized callers are rejected.",
+            "Server-enforced auto-execution flag (boolean or 0/1). Only members listed in AUTO_OK_MEMBERS may set; fails closed (403) when unset or unauthorized.",
           type: ["boolean", "integer"],
         },
         steps: { type: "array", items: { type: "string", minLength: 1 } },
@@ -69,7 +69,7 @@ export const MCP_TOOLS = [
         priority: { type: "string", enum: [...JOB_PRIORITIES] },
         auto_ok: {
           description:
-            "Server-enforced auto-execution flag (boolean or 0/1). Only authorized roles/members may set; unauthorized callers are rejected.",
+            "Server-enforced auto-execution flag (boolean or 0/1). Only members listed in AUTO_OK_MEMBERS may set; fails closed (403) when unset or unauthorized.",
           type: ["boolean", "integer"],
         },
         steps: { type: "array", items: { type: "string", minLength: 1 } },

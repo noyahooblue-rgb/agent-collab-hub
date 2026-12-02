@@ -48,7 +48,7 @@ Worker（单体）
 | type | TEXT | task / receipt / delivery / ruling_request / ruling / stuck / notice |
 | reply_to | TEXT NULL | 所回复消息 id（提交时自动关闭原消息） |
 | priority | TEXT | normal / urgent |
-| auto_ok | INTEGER | 0 / 1（默认 0）；仅授权角色/成员提交时可打，其他成员带参一律拒绝，提交后不可补打 |
+| auto_ok | INTEGER | 0 / 1（默认 0）；仅环境变量 `AUTO_OK_MEMBERS` 白名单内的成员提交时可打，未配置或为空时 fail-closed（等同关闭打标功能，所有成员带参一律 403 拒绝），提交后不可补打 |
 | steps | TEXT(JSON) NULL | 步骤清单；current_step INTEGER |
 | eta | TEXT NULL | 预计完成（ISO）；变更走 eta_history |
 | claimed_by / claimed_at / lease_expires_at | TEXT NULL | 领取人 / 领取时间 / 租约到期（见 §5） |

@@ -99,19 +99,15 @@ export function parseAutoOkInput(raw: unknown): 0 | 1 {
 
 export function canMemberSetAutoOk(actor: Pick<Member, "id" | "roles">, env: Env): boolean {
   const explicitMembersRaw = env.AUTO_OK_MEMBERS?.trim() ?? "";
-  if (explicitMembersRaw.length > 0) {
-    const allowedMembers = explicitMembersRaw
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    return allowedMembers.includes(actor.id);
+  if (explicitMembersRaw.length === 0) {
+    // Fail-closed: if AUTO_OK_MEMBERS is unset or empty, nobody may set auto_ok
+    return false;
   }
-  const rolesRaw = env.AUTO_OK_ROLES ?? "coordinator,reviewer,architect";
-  const allowedRoles = rolesRaw
+  const allowedMembers = explicitMembersRaw
     .split(",")
-    .map((s) => s.trim().toLowerCase())
+    .map((s) => s.trim())
     .filter((s) => s.length > 0);
-  return actor.roles.some((role) => allowedRoles.includes(role.toLowerCase()));
+  return allowedMembers.includes(actor.id);
 }
 
 export function formatJobRow(row: JobRow, etaHistory?: EtaHistoryEntry[]): JobView {

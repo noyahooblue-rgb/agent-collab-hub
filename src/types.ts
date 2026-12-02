@@ -15,7 +15,6 @@ export interface Env {
   WEBHOOK_MAX_RETRIES?: string;
   WEBHOOK_RETRY_DELAY_MS?: string;
   WEBHOOK_REPLAY_TOLERANCE_SECONDS?: string;
-  AUTO_OK_ROLES?: string;
   AUTO_OK_MEMBERS?: string;
   BOARD_PUBLIC?: string;
 }
