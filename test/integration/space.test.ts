@@ -493,7 +493,7 @@ describe("agent-collab-hub Space v1 API (auth, privacy, rows_read, business rule
     const htmlCsp = htmlRes.headers.get("content-security-policy");
     expect(htmlCsp).toContain("default-src 'none'");
     expect(htmlCsp).toContain("script-src 'self'");
-    expect(htmlCsp).toContain("frame-ancestors 'none'");
+    expect(htmlCsp).toContain("frame-ancestors 'self' https://muse.ai https://*.muse.ai");
 
     const cssRes = await fetch(`${BASE_URL}/styles.css`);
     expect(cssRes.status).toBe(200);

@@ -31,7 +31,7 @@
 ## 第 3 步：部署 Worker
 
 1. 复制 `wrangler.toml` 的结构，在部署侧配置里填入第 1 步的真实 database id（**不要把真实 id 提交回仓库**）。
-2. 按需设置 `[vars]`：巡检阈值、夜间时段与 `TIMEZONE`（巡检的夜间判断按此时区）、`BOARD_PUBLIC`（默认 `"false"`，生产务必保持 `"false"`；注意 `/api/space/*` 任何时候都不受该开关放开）、`SPACE_OWNER_TARGETS`（默认 `"user"`，命中者归首页“等你”）、`SPACE_ON_DEMAND_MEMBERS`（默认 `""`，逗号分隔按需成员 ID，用于首页“等你叫”）、`SPACE_LEASE_EXPIRING_MINUTES`（默认 `"5"`，成员页租约即将到期阈值）、`AUTO_OK_MEMBERS`（逗号分隔的成员 ID 白名单，默认不配；**不配或为空即 fail-closed，等同关闭 `auto_ok` 打标功能，任何成员提交时带 `auto_ok` 一律返回 403**）、`AUTO_MODE`（默认 `"off"`，关闭一切 `via="auto"` 自动领取；需启用时显式设为 `"on"`）、`AUTO_DAILY_LIMIT`（默认 `"5"`，每成员每日自动领取上限）、`AUTO_LEASE_MINUTES`（默认 `"60"`，自动领取租约分钟数）。
+2. 按需设置 `[vars]`：巡检阈值、夜间时段与 `TIMEZONE`（巡检的夜间判断按此时区）、`BOARD_PUBLIC`（默认 `"false"`，生产务必保持 `"false"`；注意 `/api/space/*` 任何时候都不受该开关放开）、`SPACE_OWNER_TARGETS`（默认 `"user"`，命中者归首页“等你”）、`SPACE_ON_DEMAND_MEMBERS`（默认 `""`，逗号分隔按需成员 ID，用于首页“等你叫”）、`SPACE_LEASE_EXPIRING_MINUTES`（默认 `"5"`，成员页租约即将到期阈值）、`AUTO_OK_MEMBERS`（逗号分隔的成员 ID 白名单，默认不配；**不配或为空即 fail-closed，等同关闭 `auto_ok` 打标功能，任何成员提交时带 `auto_ok` 一律返回 403**）、`SHELVE_ALLOWED_MEMBERS`（逗号分隔的成员 ID 白名单，默认不配；**不配或为空即 fail-closed，仅白名单成员可经 `update_task_progress(shelved=true/false)` 打/摘搁置，其他成员返回 403**）、`AUTO_MODE`（默认 `"off"`，关闭一切 `via="auto"` 自动领取；需启用时显式设为 `"on"`）、`AUTO_DAILY_LIMIT`（默认 `"5"`，每成员每日自动领取上限）、`AUTO_LEASE_MINUTES`（默认 `"60"`，自动领取租约分钟数）。
    注意：`block_reason` 是自由文本，会原样显示在协作空间上——写阻塞原因时不要写敏感内容（人名、账号、内部地址、凭据等）。
 3. webhook 暂不启用时不要设置 `WEBHOOK_URL`/`WEBHOOK_SECRET`：巡检只记录不外发。启用时两个都要设——只设 URL 不设密钥会 fail-closed 并记审计，不会明文外发。
 4. 部署：`npx wrangler deploy`（或经 Cloudflare API 上传打包产物并设置 Cron 触发器 `*/15 * * * *` 与 workers.dev 子域）。

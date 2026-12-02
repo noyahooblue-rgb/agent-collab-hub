@@ -55,7 +55,7 @@ export function normalizeMilestoneName(name) {
 }
 
 export function isShelvedTask(task) {
-  return Boolean(task?.shelved) || task?.status === "shelved";
+  return Boolean(task?.shelved_at) || Boolean(task?.shelved) || task?.status === "shelved";
 }
 
 export function isPrereqTask(task) {

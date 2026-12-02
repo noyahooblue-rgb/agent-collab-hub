@@ -14,6 +14,8 @@ const ALLOWED_AUDIT_PAYLOAD_KEYS = new Set<string>([
   "via",
   "block_reason",
   "block_waiting_on",
+  "shelved",
+  "shelved_at",
   "entity_key",
   "category",
   "strategy_bucket",
@@ -39,6 +41,8 @@ const ALLOWED_AUDIT_REASON_ENUMS = new Set<string>([
   "already_closed",
   "missing_parent",
   "permission_denied",
+  "shelved",
+  "manual_claim",
 ]);
 
 export function safeParseJsonObject(raw: string): Record<string, unknown> {
