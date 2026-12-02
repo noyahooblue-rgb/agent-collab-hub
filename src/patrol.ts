@@ -1,4 +1,5 @@
 import { buildAuditEventStatement } from "./audit.ts";
+import { formatPublicWebhookAlertSummary } from "./space-privacy.ts";
 import type {
   Env,
   JobPriority,
@@ -256,7 +257,10 @@ export function evaluatePatrolAlerts(
       category: "delivery_failing",
       strategy_bucket: categoryToStrategyBucket("delivery_failing"),
       priority: "urgent",
-      summary: `Outbound webhook failed ${webhookHealth.consecutive_failures} consecutive times (last error: ${webhookHealth.last_error ?? "unknown"})`,
+      summary: formatPublicWebhookAlertSummary(
+        webhookHealth.consecutive_failures,
+        webhookHealth.last_error,
+      ),
     });
   }
 
@@ -289,7 +293,9 @@ export async function runPatrol(
   const quietHours = isQuietHours(now, config.timeZone, config.nightStartHour, config.nightEndHour);
 
   const [jobsRes, healthRow, activeStatesRes] = await Promise.all([
-    env.DB.prepare("SELECT * FROM jobs WHERE status != 'done'").all<JobRow>(),
+    env.DB.prepare(
+      "SELECT * FROM jobs WHERE status IN ('queued', 'acknowledged', 'in_progress', 'blocked', 'failed')",
+    ).all<JobRow>(),
     env.DB.prepare("SELECT * FROM webhook_health WHERE id = 1 LIMIT 1").first<WebhookHealthRow>(),
     env.DB.prepare("SELECT * FROM patrol_state WHERE state = 'active'").all<PatrolStateRow>(),
   ]);
@@ -537,6 +543,17 @@ export async function runPatrol(
       }).run();
     }
   }
+
+  // Record patrol heartbeat on webhook_health single row (migration 0004)
+  await env.DB.prepare(
+    `INSERT INTO webhook_health (id, consecutive_failures, last_patrol_at, updated_at)
+     VALUES (1, 0, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       last_patrol_at = excluded.last_patrol_at,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(now, now)
+    .run();
 
   return summary;
 }

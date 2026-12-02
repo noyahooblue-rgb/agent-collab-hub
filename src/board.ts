@@ -1,8 +1,11 @@
 import { categoryToStrategyBucket, parsePatrolConfig } from "./patrol.ts";
+import {
+  projectPublicAuditPayload,
+  sanitizeSystemAlertSummary,
+} from "./space-privacy.ts";
 import type {
   Env,
   JobPriority,
-  JobRow,
   JobStatus,
   JobType,
   MemberRow,
@@ -14,6 +17,64 @@ import { nowIso, safeJsonParseStringArray } from "./utils.ts";
 
 export type BoardColor = "green" | "blue" | "orange" | "pink";
 export type MilestoneStatus = "released" | "in_progress" | "planned";
+
+export const OPEN_JOB_STATUSES_SQL = "'queued', 'acknowledged', 'in_progress', 'blocked', 'failed'";
+
+export const PUBLIC_JOB_COLUMNS = [
+  "id",
+  "title",
+  "status",
+  "project",
+  "milestone",
+  "from_member",
+  "to_member",
+  "to_role",
+  "type",
+  "reply_to",
+  "priority",
+  "auto_ok",
+  "steps",
+  "current_step",
+  "eta",
+  "claimed_by",
+  "claimed_at",
+  "lease_expires_at",
+  "block_reason",
+  "block_waiting_on",
+  "closed_at",
+  "closed_by",
+  "closed_via",
+  "created_at",
+  "updated_at",
+].join(", ");
+
+export interface PublicJobRow {
+  id: string;
+  title: string;
+  status: JobStatus;
+  project: string | null;
+  milestone: string | null;
+  from_member: string;
+  to_member: string | null;
+  to_role: string | null;
+  type: JobType;
+  reply_to: string | null;
+  priority: JobPriority;
+  auto_ok: number;
+  steps: string | null;
+  current_step: number;
+  eta: string | null;
+  claimed_by: string | null;
+  claimed_at: string | null;
+  lease_expires_at: string | null;
+  block_reason: string | null;
+  block_waiting_on: string | null;
+  closed_at: string | null;
+  closed_by: string | null;
+  closed_via: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export interface MergedJobAlert {
   job_id: string;
@@ -81,8 +142,8 @@ export interface BoardTaskCard {
   created_at: string;
   updated_at: string;
   alerts: MergedJobAlert | null;
-  thread: BoardThreadItem[];
-  timeline_events: BoardTimelineEvent[];
+  thread?: BoardThreadItem[];
+  timeline_events?: BoardTimelineEvent[];
 }
 
 export interface BoardVersionPill {
@@ -111,6 +172,7 @@ export interface BoardFilters {
   include_done: boolean;
   days_before: number;
   days_after: number;
+  lite?: boolean;
 }
 
 export interface BoardResponseV1 {
@@ -145,6 +207,15 @@ interface AuditRow {
   at: string;
 }
 
+interface MilestoneAggRow {
+  project: string | null;
+  milestone: string | null;
+  status: JobStatus;
+  cnt: number;
+  max_target_iso: string | null;
+  min_open_eta: string | null;
+}
+
 const ALERT_SEVERITY_ORDER: readonly PatrolCategory[] = [
   "stuck",
   "delivery_failing",
@@ -152,8 +223,8 @@ const ALERT_SEVERITY_ORDER: readonly PatrolCategory[] = [
   "queue_held",
 ];
 
-const UNCLASSIFIED_PROJECT = "未归类项目";
-const UNCLASSIFIED_MILESTONE = "未归类";
+export const UNCLASSIFIED_PROJECT = "未归类项目";
+export const UNCLASSIFIED_MILESTONE = "未归类";
 
 function severityRank(category: PatrolCategory): number {
   const idx = ALERT_SEVERITY_ORDER.indexOf(category);
@@ -180,7 +251,7 @@ export function formatLocalDate(isoTimestamp: string, timeZone: string): string 
   return date.toISOString().slice(0, 10);
 }
 
-function addDaysToYmd(ymd: string, deltaDays: number): string {
+export function addDaysToYmd(ymd: string, deltaDays: number): string {
   const ms = Date.parse(`${ymd}T00:00:00.000Z`);
   return new Date(ms + deltaDays * 86_400_000).toISOString().slice(0, 10);
 }
@@ -214,7 +285,7 @@ export function mergeActivePatrolAlerts(activeRows: readonly PatrolStateRow[]): 
         category: row.category,
         strategy_bucket: categoryToStrategyBucket(row.category),
         priority: row.priority,
-        summary: row.summary,
+        summary: sanitizeSystemAlertSummary(row.entity_key, row.summary),
         first_detected_at: row.first_detected_at,
         last_seen_at: row.last_seen_at,
       });
@@ -284,7 +355,10 @@ export function parseBoardFilters(searchParams: URLSearchParams): BoardFilters {
   const includeDoneRaw = searchParams.get("include_done")?.trim().toLowerCase();
   const includeDone = includeDoneRaw !== "false" && includeDoneRaw !== "0";
 
-  return {
+  const liteRaw = searchParams.get("lite")?.trim().toLowerCase();
+  const lite = liteRaw === "1" || liteRaw === "true";
+
+  const filters: BoardFilters = {
     project: trimOrNull("project"),
     milestone: trimOrNull("milestone"),
     status: trimOrNull("status"),
@@ -293,16 +367,23 @@ export function parseBoardFilters(searchParams: URLSearchParams): BoardFilters {
     days_before: clampDays("days_before", 2),
     days_after: clampDays("days_after", 5),
   };
+  if (lite) {
+    filters.lite = true;
+  }
+  return filters;
 }
 
-function hoursBetween(earlierIso: string, laterIso: string): number {
+export function hoursBetween(earlierIso: string, laterIso: string): number {
   const diffMs = Date.parse(laterIso) - Date.parse(earlierIso);
   if (!Number.isFinite(diffMs) || diffMs <= 0) return 0;
   return Math.round((diffMs / 3_600_000) * 10) / 10;
 }
 
-function computeBoardColor(
-  job: JobRow,
+export function computeBoardColor(
+  job: Pick<
+    PublicJobRow,
+    "status" | "claimed_by" | "lease_expires_at" | "eta" | "updated_at" | "type"
+  >,
   mergedAlert: MergedJobAlert | null,
   now: string,
   queueHeldMinutes: number,
@@ -340,7 +421,11 @@ function computeBoardColor(
   return "orange";
 }
 
-function computeOverdueHours(job: JobRow, color: BoardColor, now: string): number {
+export function computeOverdueHours(
+  job: Pick<PublicJobRow, "status" | "lease_expires_at" | "eta" | "updated_at">,
+  color: BoardColor,
+  now: string,
+): number {
   if (color !== "pink") return 0;
   if (job.status === "in_progress" && job.lease_expires_at && job.lease_expires_at < now) {
     return Math.max(0.1, hoursBetween(job.lease_expires_at, now));
@@ -351,16 +436,166 @@ function computeOverdueHours(job: JobRow, color: BoardColor, now: string): numbe
   return Math.max(0.1, hoursBetween(job.updated_at, now));
 }
 
-function safeParseJsonObject(raw: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>;
-    }
-  } catch {
-    // ignore malformed payload
+async function fetchPublicJobsByIds(db: D1Database, ids: readonly string[]): Promise<PublicJobRow[]> {
+  if (ids.length === 0) return [];
+  const results: PublicJobRow[] = [];
+  const chunkSize = 80;
+  for (let i = 0; i < ids.length; i += chunkSize) {
+    const chunk = ids.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => "?").join(", ");
+    const res = await db
+      .prepare(`SELECT ${PUBLIC_JOB_COLUMNS} FROM jobs WHERE id IN (${placeholders})`)
+      .bind(...chunk)
+      .all<PublicJobRow>();
+    if (res.results) results.push(...res.results);
   }
-  return {};
+  return results;
+}
+
+async function fetchAuditsForJobs(
+  db: D1Database,
+  jobIds: readonly string[],
+): Promise<Map<string, BoardTimelineEvent[]>> {
+  const auditsByJob = new Map<string, BoardTimelineEvent[]>();
+  if (jobIds.length === 0) return auditsByJob;
+
+  const chunkSize = 80;
+  for (let i = 0; i < jobIds.length; i += chunkSize) {
+    const chunk = jobIds.slice(i, i + chunkSize);
+    const placeholders = chunk.map(() => "?").join(", ");
+    const res = await db
+      .prepare(
+        `SELECT job_id, actor, action, payload, at
+         FROM audit_events
+         WHERE job_id IN (${placeholders})
+         ORDER BY at ASC, id ASC`,
+      )
+      .bind(...chunk)
+      .all<AuditRow>();
+
+    for (const row of res.results ?? []) {
+      if (!row.job_id) continue;
+      const list = auditsByJob.get(row.job_id) ?? [];
+      list.push({
+        action: row.action,
+        actor: row.actor,
+        at: row.at,
+        payload: projectPublicAuditPayload(row.payload),
+      });
+      auditsByJob.set(row.job_id, list);
+    }
+  }
+  return auditsByJob;
+}
+
+interface ProjectAggSummary {
+  versions: BoardVersionPill[];
+  currentMilestone: string | null;
+  progress: { done: number; total: number };
+  nextDeliveryDate: string | null;
+}
+
+function buildProjectAggregations(
+  rows: readonly MilestoneAggRow[],
+  timeZone: string,
+): Map<string, ProjectAggSummary> {
+  interface Bucket {
+    done: number;
+    total: number;
+    anyActive: boolean;
+    maxTargetDate: string | null;
+    minOpenEtaDate: string | null;
+  }
+  const byProject = new Map<string, Map<string, Bucket>>();
+
+  for (const row of rows) {
+    const projectName = row.project?.trim() || UNCLASSIFIED_PROJECT;
+    const milestoneName = row.milestone?.trim() || UNCLASSIFIED_MILESTONE;
+    let mMap = byProject.get(projectName);
+    if (!mMap) {
+      mMap = new Map<string, Bucket>();
+      byProject.set(projectName, mMap);
+    }
+    let bucket = mMap.get(milestoneName);
+    if (!bucket) {
+      bucket = {
+        done: 0,
+        total: 0,
+        anyActive: false,
+        maxTargetDate: null,
+        minOpenEtaDate: null,
+      };
+      mMap.set(milestoneName, bucket);
+    }
+    const cnt = Number(row.cnt) || 0;
+    bucket.total += cnt;
+    if (row.status === "done") {
+      bucket.done += cnt;
+    }
+    if (row.status === "in_progress" || row.status === "blocked" || row.status === "acknowledged") {
+      bucket.anyActive = true;
+    }
+    if (row.max_target_iso) {
+      const d = formatLocalDate(row.max_target_iso, timeZone);
+      if (!bucket.maxTargetDate || d > bucket.maxTargetDate) {
+        bucket.maxTargetDate = d;
+      }
+    }
+    if (row.min_open_eta) {
+      const d = formatLocalDate(row.min_open_eta, timeZone);
+      if (!bucket.minOpenEtaDate || d < bucket.minOpenEtaDate) {
+        bucket.minOpenEtaDate = d;
+      }
+    }
+  }
+
+  const summaries = new Map<string, ProjectAggSummary>();
+  for (const [projectName, mMap] of byProject.entries()) {
+    const versions: BoardVersionPill[] = [];
+    let earliestOpenEta: string | null = null;
+
+    for (const [mName, bucket] of mMap.entries()) {
+      let status: MilestoneStatus = "planned";
+      if (bucket.total > 0 && bucket.done === bucket.total) {
+        status = "released";
+      } else if (bucket.done > 0 || bucket.anyActive) {
+        status = "in_progress";
+      }
+      versions.push({
+        name: mName,
+        status,
+        target_date: bucket.maxTargetDate,
+        done: bucket.done,
+        total: bucket.total,
+      });
+      if (bucket.minOpenEtaDate && (!earliestOpenEta || bucket.minOpenEtaDate < earliestOpenEta)) {
+        earliestOpenEta = bucket.minOpenEtaDate;
+      }
+    }
+
+    versions.sort((a, b) => {
+      if (a.name === UNCLASSIFIED_MILESTONE && b.name !== UNCLASSIFIED_MILESTONE) return 1;
+      if (b.name === UNCLASSIFIED_MILESTONE && a.name !== UNCLASSIFIED_MILESTONE) return -1;
+      return (a.target_date ?? "9999-99-99").localeCompare(b.target_date ?? "9999-99-99");
+    });
+
+    const activeVersion =
+      versions.find((v) => v.status === "in_progress") ??
+      versions.find((v) => v.status === "planned") ??
+      versions[versions.length - 1] ??
+      null;
+
+    summaries.set(projectName, {
+      versions,
+      currentMilestone: activeVersion?.name ?? null,
+      progress: activeVersion
+        ? { done: activeVersion.done, total: activeVersion.total }
+        : { done: 0, total: 0 },
+      nextDeliveryDate: earliestOpenEta ?? activeVersion?.target_date ?? null,
+    });
+  }
+
+  return summaries;
 }
 
 export async function buildBoardData(
@@ -372,74 +607,128 @@ export async function buildBoardData(
   const timeZone = config.timeZone;
   const today = formatLocalDate(now, timeZone);
   const days = buildTimelineDays(today, filters.days_before, filters.days_after);
+  const lite = Boolean(filters.lite);
 
-  const [jobsRes, membersRes, patrolRes, auditRes] = await Promise.all([
-    env.DB.prepare("SELECT * FROM jobs ORDER BY created_at ASC, rowid ASC").all<JobRow>(),
-    env.DB.prepare("SELECT id, display_name FROM members").all<Pick<MemberRow, "id" | "display_name">>(),
-    env.DB.prepare("SELECT * FROM patrol_state WHERE state = 'active'").all<PatrolStateRow>(),
+  // Buffer -1 day from timeline start to cover UTC±14 timezone offsets
+  const windowStartYmd = addDaysToYmd(days[0] ?? today, -1);
+  const windowStartIso = `${windowStartYmd}T00:00:00.000Z`;
+
+  const [openJobsRes, doneJobsRes, membersRes, patrolRes, milestoneAggRes] = await Promise.all([
     env.DB.prepare(
-      "SELECT job_id, actor, action, payload, at FROM audit_events WHERE job_id IS NOT NULL ORDER BY at ASC, id ASC",
-    ).all<AuditRow>(),
+      `SELECT ${PUBLIC_JOB_COLUMNS} FROM jobs
+       WHERE status IN (${OPEN_JOB_STATUSES_SQL})
+       ORDER BY created_at ASC, rowid ASC`,
+    ).all<PublicJobRow>(),
+    filters.include_done
+      ? env.DB.prepare(
+          `SELECT ${PUBLIC_JOB_COLUMNS} FROM jobs
+           WHERE status = 'done' AND updated_at >= ?
+           ORDER BY updated_at DESC`,
+        )
+          .bind(windowStartIso)
+          .all<PublicJobRow>()
+      : Promise.resolve({ results: [] as PublicJobRow[] }),
+    env.DB.prepare("SELECT id, display_name FROM members").all<
+      Pick<MemberRow, "id" | "display_name">
+    >(),
+    env.DB.prepare(
+      `SELECT entity_key, category, state, priority, summary, notified_at, first_detected_at, last_seen_at, resolved_at
+       FROM patrol_state
+       WHERE state = 'active'`,
+    ).all<PatrolStateRow>(),
+    env.DB.prepare(
+      `SELECT
+         project,
+         milestone,
+         status,
+         COUNT(*) AS cnt,
+         MAX(COALESCE(eta, closed_at, updated_at)) AS max_target_iso,
+         MIN(CASE WHEN status IN (${OPEN_JOB_STATUSES_SQL}) AND eta IS NOT NULL THEN eta END) AS min_open_eta
+       FROM jobs
+       WHERE reply_to IS NULL
+       GROUP BY project, milestone, status`,
+    ).all<MilestoneAggRow>(),
   ]);
 
-  const allJobs = jobsRes.results ?? [];
+  const jobById = new Map<string, PublicJobRow>();
+  for (const job of openJobsRes.results ?? []) {
+    jobById.set(job.id, job);
+  }
+  for (const job of doneJobsRes.results ?? []) {
+    if (!jobById.has(job.id)) {
+      jobById.set(job.id, job);
+    }
+  }
+
   const memberDisplayMap = new Map<string, string>();
   for (const m of membersRes.results ?? []) {
     memberDisplayMap.set(m.id, m.display_name || m.id);
   }
 
   const mergedAlerts = mergeActivePatrolAlerts(patrolRes.results ?? []);
+  const projectAggs = buildProjectAggregations(milestoneAggRes.results ?? [], timeZone);
 
-  const auditsByJob = new Map<string, BoardTimelineEvent[]>();
-  for (const row of auditRes.results ?? []) {
-    if (!row.job_id) continue;
-    const list = auditsByJob.get(row.job_id) ?? [];
-    list.push({
-      action: row.action,
-      actor: row.actor,
-      at: row.at,
-      payload: safeParseJsonObject(row.payload),
-    });
-    auditsByJob.set(row.job_id, list);
-  }
-
-  // Group reply threads under their root job so task cards stay uncluttered
-  const jobById = new Map<string, JobRow>();
-  for (const job of allJobs) jobById.set(job.id, job);
-
+  // Root-only cards (reply_to IS NULL); resolve orphan replies by fetching their missing ancestors
   const repliesByRoot = new Map<string, BoardThreadItem[]>();
-  const rootJobs: JobRow[] = [];
+  const loadedJobs = [...jobById.values()];
+  const replyJobs = loadedJobs.filter((j) => j.reply_to !== null);
 
-  for (const job of allJobs) {
-    if (job.reply_to && jobById.has(job.reply_to)) {
-      let rootId = job.reply_to;
+  if (!lite && replyJobs.length > 0) {
+    // Walk up missing parents (max depth 20) so orphan replies attach to their true root card
+    for (let depth = 0; depth < 20; depth++) {
+      const missingIds = new Set<string>();
+      for (const job of jobById.values()) {
+        if (job.reply_to && !jobById.has(job.reply_to)) {
+          missingIds.add(job.reply_to);
+        }
+      }
+      if (missingIds.size === 0) break;
+      const fetched = await fetchPublicJobsByIds(env.DB, [...missingIds]);
+      if (fetched.length === 0) break;
+      for (const row of fetched) {
+        jobById.set(row.id, row);
+      }
+    }
+
+    for (const job of replyJobs) {
+      let rootId = job.reply_to!;
       const visited = new Set<string>([job.id]);
-      while (true) {
+      for (let depth = 0; depth < 20; depth++) {
         if (visited.has(rootId)) break;
         visited.add(rootId);
         const parent = jobById.get(rootId);
-        if (!parent || !parent.reply_to || !jobById.has(parent.reply_to)) break;
+        if (!parent || !parent.reply_to) break;
         rootId = parent.reply_to;
       }
-      const list = repliesByRoot.get(rootId) ?? [];
-      list.push({
-        job_id: job.id,
-        type: job.type,
-        title: job.title,
-        from_member: job.from_member,
-        to_member: job.to_member,
-        status: job.status,
-        created_at: job.created_at,
-      });
-      repliesByRoot.set(rootId, list);
-    } else {
-      rootJobs.push(job);
+      const rootJob = jobById.get(rootId);
+      if (rootJob && rootJob.reply_to === null) {
+        const list = repliesByRoot.get(rootJob.id) ?? [];
+        list.push({
+          job_id: job.id,
+          type: job.type,
+          title: job.title,
+          from_member: job.from_member,
+          to_member: job.to_member,
+          status: job.status,
+          created_at: job.created_at,
+        });
+        repliesByRoot.set(rootJob.id, list);
+      }
     }
   }
 
-  const byColor: Record<BoardColor, number> = { green: 0, blue: 0, orange: 0, pink: 0 };
-  const projectMap = new Map<string, BoardTaskCard[]>();
-  const matchedJobIds = new Set<string>();
+  const rootJobs = [...jobById.values()]
+    .filter((j) => j.reply_to === null)
+    .sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+  // Filter root jobs first so we only fetch audit_events for matched cards
+  const matchedRootJobs: Array<{
+    job: PublicJobRow;
+    projectName: string;
+    milestoneName: string;
+    mergedAlert: MergedJobAlert | null;
+    boardColor: BoardColor;
+  }> = [];
 
   for (const job of rootJobs) {
     const projectName = job.project?.trim() || UNCLASSIFIED_PROJECT;
@@ -459,6 +748,21 @@ export async function buildBoardData(
       if (job.to_member !== m && job.claimed_by !== m) continue;
     }
 
+    matchedRootJobs.push({ job, projectName, milestoneName, mergedAlert, boardColor });
+  }
+
+  const auditsByJob = lite
+    ? new Map<string, BoardTimelineEvent[]>()
+    : await fetchAuditsForJobs(
+        env.DB,
+        matchedRootJobs.map((m) => m.job.id),
+      );
+
+  const byColor: Record<BoardColor, number> = { green: 0, blue: 0, orange: 0, pink: 0 };
+  const projectMap = new Map<string, BoardTaskCard[]>();
+  const matchedJobIds = new Set<string>();
+
+  for (const { job, projectName, milestoneName, mergedAlert, boardColor } of matchedRootJobs) {
     const assigneeId = job.claimed_by ?? job.to_member ?? job.to_role ?? "未指派";
     const assigneeDisplay = memberDisplayMap.get(assigneeId) ?? assigneeId;
     const steps = job.steps ? safeJsonParseStringArray(job.steps) : [];
@@ -492,8 +796,14 @@ export async function buildBoardData(
       created_at: job.created_at,
       updated_at: job.updated_at,
       alerts: mergedAlert,
-      thread: repliesByRoot.get(job.id) ?? [],
-      timeline_events: auditsByJob.get(job.id) ?? [],
+      ...(lite
+        ? {}
+        : {
+            thread: (repliesByRoot.get(job.id) ?? []).sort((a, b) =>
+              a.created_at.localeCompare(b.created_at),
+            ),
+            timeline_events: auditsByJob.get(job.id) ?? [],
+          }),
     };
 
     matchedJobIds.add(job.id);
@@ -505,65 +815,14 @@ export async function buildBoardData(
 
   const projects: BoardProjectLane[] = [];
   for (const [projectName, tasks] of projectMap.entries()) {
-    const versionGroups = new Map<string, BoardTaskCard[]>();
-    for (const task of tasks) {
-      const list = versionGroups.get(task.milestone) ?? [];
-      list.push(task);
-      versionGroups.set(task.milestone, list);
-    }
-
-    const versions: BoardVersionPill[] = [];
-    for (const [mName, mTasks] of versionGroups.entries()) {
-      const done = mTasks.filter((t) => t.status === "done").length;
-      const total = mTasks.length;
-      const anyActive = mTasks.some(
-        (t) => t.status === "in_progress" || t.status === "blocked" || t.status === "acknowledged",
-      );
-      let status: MilestoneStatus = "planned";
-      if (total > 0 && done === total) {
-        status = "released";
-      } else if (done > 0 || anyActive) {
-        status = "in_progress";
-      }
-      const dates = mTasks
-        .map((t) => t.target_date)
-        .filter((d) => d.length > 0)
-        .sort();
-      versions.push({
-        name: mName,
-        status,
-        target_date: dates.length > 0 ? dates[dates.length - 1]! : null,
-        done,
-        total,
-      });
-    }
-
-    // Sort versions chronologically by target_date (with 未归类 last)
-    versions.sort((a, b) => {
-      if (a.name === UNCLASSIFIED_MILESTONE && b.name !== UNCLASSIFIED_MILESTONE) return 1;
-      if (b.name === UNCLASSIFIED_MILESTONE && a.name !== UNCLASSIFIED_MILESTONE) return -1;
-      return (a.target_date ?? "9999-99-99").localeCompare(b.target_date ?? "9999-99-99");
-    });
-
-    const activeVersion =
-      versions.find((v) => v.status === "in_progress") ??
-      versions.find((v) => v.status === "planned") ??
-      versions[versions.length - 1] ??
-      null;
-
-    const currentTasks = activeVersion
-      ? tasks.filter((t) => t.milestone === activeVersion.name)
-      : tasks;
-    const progress = {
-      done: currentTasks.filter((t) => t.status === "done").length,
-      total: currentTasks.length,
+    const agg = projectAggs.get(projectName);
+    const versions = agg?.versions ?? [];
+    const currentMilestone = agg?.currentMilestone ?? null;
+    const progress = agg?.progress ?? {
+      done: tasks.filter((t) => t.status === "done").length,
+      total: tasks.length,
     };
-
-    const upcomingDates = tasks
-      .filter((t) => t.status !== "done" && t.eta !== null)
-      .map((t) => t.target_date)
-      .sort();
-    const nextDeliveryDate = upcomingDates[0] ?? activeVersion?.target_date ?? null;
+    const nextDeliveryDate = agg?.nextDeliveryDate ?? null;
 
     const approvalTask = tasks.find(
       (t) =>
@@ -576,7 +835,7 @@ export async function buildBoardData(
 
     projects.push({
       name: projectName,
-      current_milestone: activeVersion?.name ?? null,
+      current_milestone: currentMilestone,
       progress,
       next_delivery_date: nextDeliveryDate,
       waiting_on_user: approvalTask ? approvalTask.title : null,
