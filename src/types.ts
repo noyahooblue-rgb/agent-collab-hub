@@ -15,6 +15,7 @@ export interface Env {
   WEBHOOK_MAX_RETRIES?: string;
   WEBHOOK_RETRY_DELAY_MS?: string;
   WEBHOOK_REPLAY_TOLERANCE_SECONDS?: string;
+  AUTO_OK_MEMBERS?: string;
   BOARD_PUBLIC?: string;
 }
 
@@ -111,6 +112,7 @@ export interface JobRow {
   type: JobType;
   reply_to: string | null;
   priority: JobPriority;
+  auto_ok: number;
   steps: string | null;
   current_step: number;
   eta: string | null;
@@ -152,6 +154,7 @@ export interface JobView {
   type: JobType;
   reply_to: string | null;
   priority: JobPriority;
+  auto_ok: 0 | 1;
   steps: string[] | null;
   current_step: number;
   eta: string | null;

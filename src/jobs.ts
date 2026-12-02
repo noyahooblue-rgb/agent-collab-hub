@@ -91,6 +91,25 @@ function assertLeaseHolder(
   }
 }
 
+export function parseAutoOkInput(raw: unknown): 0 | 1 {
+  if (typeof raw === "boolean") return raw ? 1 : 0;
+  if (raw === 0 || raw === 1) return raw;
+  throw new HubError("INVALID_INPUT", "'auto_ok' must be a boolean or 0/1");
+}
+
+export function canMemberSetAutoOk(actor: Pick<Member, "id" | "roles">, env: Env): boolean {
+  const explicitMembersRaw = env.AUTO_OK_MEMBERS?.trim() ?? "";
+  if (explicitMembersRaw.length === 0) {
+    // Fail-closed: if AUTO_OK_MEMBERS is unset or empty, nobody may set auto_ok
+    return false;
+  }
+  const allowedMembers = explicitMembersRaw
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  return allowedMembers.includes(actor.id);
+}
+
 export function formatJobRow(row: JobRow, etaHistory?: EtaHistoryEntry[]): JobView {
   const view: JobView = {
     job_id: row.id,
@@ -106,6 +125,7 @@ export function formatJobRow(row: JobRow, etaHistory?: EtaHistoryEntry[]): JobVi
     type: row.type,
     reply_to: row.reply_to,
     priority: row.priority,
+    auto_ok: row.auto_ok ? 1 : 0,
     steps: row.steps !== null ? safeJsonParseStringArray(row.steps) : null,
     current_step: row.current_step,
     eta: row.eta,
@@ -160,6 +180,7 @@ async function getEtaHistory(db: D1Database, jobId: string): Promise<EtaHistoryE
 
 export async function submitTask(
   db: D1Database,
+  env: Env,
   actor: Member,
   input: Record<string, unknown>,
 ): Promise<JobView> {
@@ -168,6 +189,18 @@ export async function submitTask(
   }
   if (!isNonEmptyString(input.details)) {
     throw new HubError("INVALID_INPUT", "'details' is required and must be non-empty");
+  }
+
+  let autoOk: 0 | 1 = 0;
+  if (input.auto_ok !== undefined && input.auto_ok !== null) {
+    if (!canMemberSetAutoOk(actor, env)) {
+      throw new HubError(
+        "FORBIDDEN",
+        `Member '${actor.id}' is not permitted to set 'auto_ok'`,
+        403,
+      );
+    }
+    autoOk = parseAutoOkInput(input.auto_ok);
   }
 
   const title = input.title.trim();
@@ -233,9 +266,9 @@ export async function submitTask(
       .prepare(
         `INSERT INTO jobs (
           id, title, details, links, status, project, milestone,
-          from_member, to_member, to_role, type, reply_to, priority,
+          from_member, to_member, to_role, type, reply_to, priority, auto_ok,
           steps, current_step, eta, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         jobId,
@@ -250,6 +283,7 @@ export async function submitTask(
         type,
         replyTo,
         priority,
+        autoOk,
         stepsJson,
         currentStep,
         eta,
@@ -263,6 +297,7 @@ export async function submitTask(
       payload: {
         type,
         priority,
+        auto_ok: autoOk,
         project,
         milestone,
         to_member: toMember,
@@ -371,6 +406,7 @@ export async function submitTask(
 
 export async function replyTask(
   db: D1Database,
+  env: Env,
   actor: Member,
   input: Record<string, unknown>,
 ): Promise<JobView> {
@@ -381,7 +417,7 @@ export async function replyTask(
   const toMember = parseOptionalString(input.to_member, "to_member");
   const toRole = parseOptionalString(input.to_role, "to_role");
 
-  return submitTask(db, actor, {
+  return submitTask(db, env, actor, {
     ...input,
     type: input.type ?? "delivery",
     reply_to: target.id,
@@ -408,6 +444,11 @@ export async function listTasks(
     const type: JobType = parseEnum(input.type, JOB_TYPES, "task", "type");
     whereClauses.push("type = ?");
     binds.push(type);
+  }
+  if (input.auto_ok !== undefined && input.auto_ok !== null) {
+    const autoOk = parseAutoOkInput(input.auto_ok);
+    whereClauses.push("auto_ok = ?");
+    binds.push(autoOk);
   }
 
   const stringFilters = ["project", "milestone", "from_member", "to_member", "to_role"] as const;
@@ -511,6 +552,9 @@ export async function startTask(
   actor: Member,
   input: Record<string, unknown>,
 ): Promise<JobView> {
+  if (input.auto_ok !== undefined && input.auto_ok !== null) {
+    throw new HubError("FORBIDDEN", "'auto_ok' cannot be modified after task creation", 403);
+  }
   if (!isNonEmptyString(input.job_id)) {
     throw new HubError("INVALID_INPUT", "'job_id' is required");
   }
@@ -616,6 +660,9 @@ export async function updateTaskProgress(
   actor: Member,
   input: Record<string, unknown>,
 ): Promise<JobView> {
+  if (input.auto_ok !== undefined && input.auto_ok !== null) {
+    throw new HubError("FORBIDDEN", "'auto_ok' cannot be modified after task creation", 403);
+  }
   if (!isNonEmptyString(input.job_id)) {
     throw new HubError("INVALID_INPUT", "'job_id' is required");
   }
