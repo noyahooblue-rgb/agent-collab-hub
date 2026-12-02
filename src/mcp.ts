@@ -17,7 +17,8 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-const MCP_PROTOCOL_VERSION = "2024-11-05";
+const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const LATEST_PROTOCOL_VERSION = "2025-03-26";
 
 export const MCP_TOOLS = [
   {
@@ -230,8 +231,14 @@ export async function handleMcpRequest(
   }
 
   if (body.method === "initialize") {
+    const requestedVersion = (body.params as { protocolVersion?: string } | undefined)
+      ?.protocolVersion;
+    const protocolVersion =
+      requestedVersion && SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion)
+        ? requestedVersion
+        : LATEST_PROTOCOL_VERSION;
     return rpcResult(id, {
-      protocolVersion: MCP_PROTOCOL_VERSION,
+      protocolVersion,
       capabilities: { tools: {} },
       serverInfo: {
         name: "agent-collab-hub",
