@@ -101,7 +101,9 @@
       }
      ]
     }
-   ]
+   ],
+   "count": 1,
+   "oldest_waiting_hours": 3
   }
  ],
  "alerts": {
