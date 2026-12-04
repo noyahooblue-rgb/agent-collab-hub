@@ -1495,7 +1495,8 @@ button {
   border: 1.5px solid var(--red);
 }
 
-.tl-card.prereq {
+.tl-card.prereq,
+.tl-card.gray {
   background: var(--fill);
   border-color: var(--sep);
 }

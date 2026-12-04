@@ -224,7 +224,7 @@ describe("agent-collab-hub slice 4 (/api/board.json auth, filters, double-alert 
     expect(board.timeline.days.length).toBe(8);
     expect(board.summary.projects).toBe(2);
     expect(board.summary.tasks_total).toBe(4);
-    expect(board.summary.by_color).toEqual({ green: 1, blue: 1, orange: 1, pink: 1 });
+    expect(board.summary.by_color).toEqual({ green: 1, blue: 1, orange: 1, pink: 1, gray: 0 });
 
     // Double-alert merge (巡检双响): brd00003 has 2 active patrol rows merged into 1 entry
     expect(board.alerts.jobs.length).toBe(1);
