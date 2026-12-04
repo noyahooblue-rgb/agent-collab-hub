@@ -1,0 +1,86 @@
+/* 万圣主题皮肤「缝合怪工位」
+ * 全部规则都以 html[data-theme="halloween"] 为作用域；没有这个属性时不生效。
+ * 只用 CSS，不引入外部字体、图片或 CDN。
+ */
+
+/* ---------- 调色变量：深紫黑夜色系 ---------- */
+html[data-theme="halloween"] {
+  color-scheme: dark;
+  --bg: #120b1d;
+  --card: #1c1230;
+  --sep: rgba(196, 164, 255, 0.26);
+  --label: #f3ecff;
+  --l2: #bcaedb;
+  --red: #ff4d5e;
+  --green: #8ee06a;          /* 缝合怪的皮肤绿，用于列表里的完成圆点 */
+  --blue: #8ea2ff;
+  --orange: #ffb23e;
+  --terracotta: #ff5b5b;
+  --fill: rgba(196, 164, 255, 0.14);
+  --gray: #8a7fa0;
+  --tRed: #ff8f9b;
+  --tOrange: #ffb23e;
+}
+
+/* ---------- 便签：已完成 = 点亮的南瓜灯 ---------- */
+html[data-theme="halloween"] .tl-card.green {
+  background:
+    radial-gradient(120% 95% at 50% 0%, rgba(255, 150, 40, 0.42), rgba(255, 110, 10, 0) 72%),
+    #3a1a08;
+  border-color: #ff8a1f;
+  box-shadow:
+    0 0 14px rgba(255, 138, 31, 0.5),
+    0 0 2px rgba(255, 176, 86, 0.9);
+}
+html[data-theme="halloween"] .tl-card.green:hover {
+  box-shadow:
+    0 0 20px rgba(255, 138, 31, 0.7),
+    0 0 3px rgba(255, 176, 86, 1);
+}
+html[data-theme="halloween"] .tl-card.green .tl-card-l2,
+html[data-theme="halloween"] .tl-card.green .tl-card-l3 {
+  color: #ffe3c4;
+}
+
+/* ---------- 便签：超时/卡住 = 墓碑（顶部大圆角） ---------- */
+html[data-theme="halloween"] .tl-card.pink {
+  background: linear-gradient(180deg, #413e4d, #2f2c39);
+  border: 1.5px solid #77718a;
+  border-radius: 22px 22px 6px 6px;
+  padding-top: 13px;
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.08), 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+html[data-theme="halloween"] .tl-card.pink .tl-card-l2,
+html[data-theme="halloween"] .tl-card.pink .tl-card-l3 {
+  color: #dcd5ea;
+}
+html[data-theme="halloween"] .tl-card.pink .tl-card-l3.c-tRed {
+  color: #ff9aa5;
+}
+
+/* ---------- 今天：血红线与标记 ---------- */
+html[data-theme="halloween"] .tl-today-line {
+  background: #d1081f;
+  box-shadow: 0 0 10px rgba(209, 8, 31, 0.75);
+}
+html[data-theme="halloween"] .tl-today-badge {
+  color: #ff5d6c;
+}
+
+/* ---------- 泳道：缝合线 ---------- */
+html[data-theme="halloween"] .tl-lane {
+  border: 1.5px dashed rgba(196, 164, 255, 0.5);
+}
+
+/* ---------- 图例 ---------- */
+html[data-theme="halloween"] .leg-swatch.green {
+  border-radius: 50%;
+  background: #ff7a1a;
+  border: 1.5px solid #ffb056;
+  box-shadow: 0 0 6px rgba(255, 122, 26, 0.7);
+}
+html[data-theme="halloween"] .leg-swatch.pink {
+  border-radius: 6px 6px 1px 1px;
+  background: #5a5668;
+  border: 1.5px solid #a39db6;
+}
