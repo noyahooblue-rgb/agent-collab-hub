@@ -25,6 +25,7 @@ export interface Env {
   SPACE_OWNER_TARGETS?: string;
   SPACE_ON_DEMAND_MEMBERS?: string;
   SPACE_LEASE_EXPIRING_MINUTES?: string;
+  CSP_FRAME_ANCESTORS?: string;
 }
 
 export const PATROL_CATEGORIES = [

@@ -487,19 +487,71 @@ describe("agent-collab-hub Space v1 API (auth, privacy, rows_read, business rule
     expect("timeline_events" in sampleLiteCard).toBe(false);
   });
 
-  it("serves static assets with strict CSP headers (verifying _headers / Worker asset delivery)", async () => {
+  it("serves static assets with strict CSP headers defaulting to frame-ancestors 'none' when CSP_FRAME_ANCESTORS is unset", async () => {
     const htmlRes = await fetch(`${BASE_URL}/`);
     expect(htmlRes.status).toBe(200);
     const htmlCsp = htmlRes.headers.get("content-security-policy");
     expect(htmlCsp).toContain("default-src 'none'");
     expect(htmlCsp).toContain("script-src 'self'");
-    expect(htmlCsp).toContain("frame-ancestors 'self' https://muse.ai https://*.muse.ai");
+    expect(htmlCsp).toContain("frame-ancestors 'none'");
 
     const cssRes = await fetch(`${BASE_URL}/styles.css`);
     expect(cssRes.status).toBe(200);
     const cssCsp = cssRes.headers.get("content-security-policy");
     expect(cssCsp).toContain("default-src 'none'");
+    expect(cssCsp).toContain("frame-ancestors 'none'");
+
+    const apiRes = await fetch(`${BASE_URL}/health`);
+    expect(apiRes.status).toBe(200);
+    expect(apiRes.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
   });
+
+  it("applies configured CSP_FRAME_ANCESTORS uniformly to static assets and API responses", async () => {
+    const customPort = 18796;
+    const customUrl = `http://127.0.0.1:${customPort}`;
+    const customAncestors = "'self' https://example.com https://*.example.com";
+    const customProc = spawn(
+      process.execPath,
+      [
+        WRANGLER_JS,
+        "dev",
+        "--local",
+        "--persist-to",
+        persistDir,
+        "--port",
+        String(customPort),
+        "--ip",
+        "127.0.0.1",
+        "--var",
+        `CSP_FRAME_ANCESTORS:${customAncestors}`,
+      ],
+      { cwd: ROOT, stdio: "ignore" },
+    );
+
+    try {
+      await waitForHealth(customUrl);
+
+      const htmlRes = await fetch(`${customUrl}/`);
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get("content-security-policy")).toContain(
+        `frame-ancestors ${customAncestors}`,
+      );
+
+      const cssRes = await fetch(`${customUrl}/styles.css`);
+      expect(cssRes.status).toBe(200);
+      expect(cssRes.headers.get("content-security-policy")).toContain(
+        `frame-ancestors ${customAncestors}`,
+      );
+
+      const healthRes = await fetch(`${customUrl}/health`);
+      expect(healthRes.status).toBe(200);
+      expect(healthRes.headers.get("content-security-policy")).toContain(
+        `frame-ancestors ${customAncestors}`,
+      );
+    } finally {
+      killProc(customProc);
+    }
+  }, 60000);
 
   it("updates last_patrol_at heartbeat when scheduled patrol runs", async () => {
     const schedRes = await fetch(`${BASE_URL}/cdn-cgi/local/scheduled`);
