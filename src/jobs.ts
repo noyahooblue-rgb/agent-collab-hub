@@ -878,7 +878,28 @@ export async function updateTaskProgress(
     throw new HubError("INVALID_INPUT", "'eta_reason' is required when changing an existing ETA");
   }
 
-  const leaseMinutes = parseLeaseMinutes(env.LEASE_MINUTES);
+  const willRenewLease =
+    (unblock && job.claimed_by === actor.id) ||
+    (blockReason === null && !unblock && job.status === "in_progress" && job.claimed_by === actor.id);
+
+  let leaseMinutes = parseLeaseMinutes(env.LEASE_MINUTES, 30);
+  if (willRenewLease) {
+    const lastClaimRow = await db
+      .prepare(
+        `SELECT json_extract(payload, '$.via') AS via
+         FROM audit_events
+         WHERE job_id = ?
+           AND actor = ?
+           AND action IN ('start', 'takeover', 'renew_lease')
+         ORDER BY id DESC
+         LIMIT 1`,
+      )
+      .bind(job.id, actor.id)
+      .first<{ via: string | null }>();
+    if (lastClaimRow?.via === "auto") {
+      leaseMinutes = parseLeaseMinutes(env.AUTO_LEASE_MINUTES, 60);
+    }
+  }
   const renewedExpiry = addMinutesIso(now, leaseMinutes);
 
   let nextStatus: JobStatus = job.status;

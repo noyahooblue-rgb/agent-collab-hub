@@ -13,6 +13,7 @@ const TOKENS = {
   coordinator: "test-p3b-coord-001",
   developer: "test-p3b-dev-002",
   pausedDev: "test-p3b-paused-003",
+  renewalDev: "test-p3b-renew-004",
 };
 
 function sha256(val: string): string {
@@ -117,11 +118,13 @@ describe("agent-collab-hub phase 3 slice B (AUTO_MODE, daily limit, 60m auto lea
       INSERT INTO members (id, display_name, roles, projects, status, created_at, updated_at) VALUES
         ('azhan', '阿栈', '["coordinator"]', '["星图"]', 'active', '${now}', '${now}'),
         ('xiaoman', '小满', '["developer"]', '["星图"]', 'active', '${now}', '${now}'),
-        ('qiushui', '秋水', '["developer"]', '["星图"]', 'paused', '${now}', '${now}');
+        ('qiushui', '秋水', '["developer"]', '["星图"]', 'paused', '${now}', '${now}'),
+        ('qinghe', '青禾', '["developer"]', '["星图"]', 'active', '${now}', '${now}');
       INSERT INTO tokens (hash, member_id, label, disabled, created_at) VALUES
         ('${sha256(TOKENS.coordinator)}', 'azhan', 'coord', 0, '${now}'),
         ('${sha256(TOKENS.developer)}', 'xiaoman', 'dev', 0, '${now}'),
-        ('${sha256(TOKENS.pausedDev)}', 'qiushui', 'paused', 0, '${now}');
+        ('${sha256(TOKENS.pausedDev)}', 'qiushui', 'paused', 0, '${now}'),
+        ('${sha256(TOKENS.renewalDev)}', 'qinghe', 'renew', 0, '${now}');
     `);
 
     autoOnProc = spawn(
@@ -325,5 +328,69 @@ describe("agent-collab-hub phase 3 slice B (AUTO_MODE, daily limit, 60m auto lea
     );
     expect(pausedClaim.httpStatus).toBe(403);
     expect(pausedClaim.payload?.error).toBe("FORBIDDEN");
+  });
+
+  it("renews update_task_progress lease using AUTO_LEASE_MINUTES (~60m) for auto-claimed jobs and LEASE_MINUTES (~30m) for manual-claimed jobs", async () => {
+    const submitForRenew = async (title: string, autoOk?: boolean) => {
+      const res = await callTool(
+        ON_URL,
+        "submit_task",
+        {
+          title,
+          details: "续租时长按领取方式验证",
+          project: "星图",
+          to_member: "qinghe",
+          type: "task",
+          steps: ["步一", "步二"],
+          ...(autoOk !== undefined ? { auto_ok: autoOk } : {}),
+        },
+        TOKENS.coordinator,
+      );
+      expect(res.isError).toBe(false);
+      return String(res.payload?.job_id);
+    };
+
+    const autoJobId = await submitForRenew("自动领取续租验证单", true);
+    const manualJobId = await submitForRenew("手动领取续租验证单", true);
+
+    // 1. Auto-claimed job -> update_task_progress renews to ~60 minutes
+    const autoClaim = await callTool(
+      ON_URL,
+      "start_task",
+      { job_id: autoJobId, via: "auto" },
+      TOKENS.renewalDev,
+    );
+    expect(autoClaim.isError).toBe(false);
+
+    const autoProgress = await callTool(
+      ON_URL,
+      "update_task_progress",
+      { job_id: autoJobId, current_step: 1 },
+      TOKENS.renewalDev,
+    );
+    expect(autoProgress.isError).toBe(false);
+    const autoUpdatedMs = Date.parse(String(autoProgress.payload?.updated_at));
+    const autoLeaseMs = Date.parse(String(autoProgress.payload?.lease_expires_at));
+    expect(Math.round((autoLeaseMs - autoUpdatedMs) / 60_000)).toBe(60);
+
+    // 2. Manual-claimed job -> update_task_progress renews to ~30 minutes
+    const manualClaim = await callTool(
+      ON_URL,
+      "start_task",
+      { job_id: manualJobId, via: "manual" },
+      TOKENS.renewalDev,
+    );
+    expect(manualClaim.isError).toBe(false);
+
+    const manualProgress = await callTool(
+      ON_URL,
+      "update_task_progress",
+      { job_id: manualJobId, current_step: 1 },
+      TOKENS.renewalDev,
+    );
+    expect(manualProgress.isError).toBe(false);
+    const manualUpdatedMs = Date.parse(String(manualProgress.payload?.updated_at));
+    const manualLeaseMs = Date.parse(String(manualProgress.payload?.lease_expires_at));
+    expect(Math.round((manualLeaseMs - manualUpdatedMs) / 60_000)).toBe(30);
   });
 });
