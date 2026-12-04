@@ -240,7 +240,17 @@ describe("agent-collab-hub migration 0005 & shelved jobs", () => {
 
     const taskData = JSON.parse(texts[2]!) as { task: { shelved_at: string | null; board_color: string } };
     expect(taskData.task.shelved_at).toBeTruthy();
-    expect(taskData.task.board_color).toBe("orange");
+    expect(taskData.task.board_color).toBe("gray");
+
+    const boardData = JSON.parse(texts[3]!) as {
+      summary: { by_color: Record<string, number> };
+      projects: Array<{ tasks: Array<{ job_id: string; board_color: string; shelved_at: string | null }> }>;
+    };
+    const boardCards = boardData.projects.flatMap((p) => p.tasks);
+    const shelvedCard = boardCards.find((t) => t.job_id === "shv00001");
+    expect(shelvedCard?.shelved_at).toBeTruthy();
+    expect(shelvedCard?.board_color).toBe("gray");
+    expect(boardData.summary.by_color.gray).toBe(2);
 
     // 5. Auto-claim (via=auto) on shelved auto_ok=1 job -> REJECTED (403) + audited
     const autoClaim = await mcpCall(BASE_URL, TOKENS.developer, "start_task", {

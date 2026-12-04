@@ -183,5 +183,23 @@ describe("space config and lease state helpers", () => {
     );
     expect(prereqColor).toBe("orange");
     expect(computeOverdueHours(prereqJob, prereqColor, now)).toBe(0);
+
+    // Shelved job is neutral gray ("not pending") and never counts overdue
+    const shelvedJob = makeRow({
+      id: "t-shelved",
+      type: "task",
+      status: "queued",
+      shelved_at: "2026-12-01T10:30:00.000Z",
+    });
+    const shelvedColor = computeBoardColor(
+      shelvedJob,
+      null,
+      now,
+      30,
+      patrolCfg.approvalTargets,
+      ["user"],
+    );
+    expect(shelvedColor).toBe("gray");
+    expect(computeOverdueHours(shelvedJob, shelvedColor, now)).toBe(0);
   });
 });

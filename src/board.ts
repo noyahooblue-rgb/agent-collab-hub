@@ -15,7 +15,7 @@ import type {
 } from "./types.ts";
 import { nowIso, safeJsonParseStringArray } from "./utils.ts";
 
-export type BoardColor = "green" | "blue" | "orange" | "pink";
+export type BoardColor = "green" | "blue" | "orange" | "pink" | "gray";
 export type MilestoneStatus = "released" | "in_progress" | "planned";
 
 export const OPEN_JOB_STATUSES_SQL = "'queued', 'acknowledged', 'in_progress', 'blocked', 'failed'";
@@ -421,8 +421,8 @@ export function computeBoardColor(
 ): BoardColor {
   if (job.status === "done") return "green";
 
-  // Shelved jobs never light red ("pink")
-  if (job.shelved_at) return "orange";
+  // Shelved jobs are neutral gray ("not pending") and never light red ("pink")
+  if (job.shelved_at) return "gray";
 
   // Noise reduction: delivery, receipt, and notice never light red ("pink")
   if (isQuietNonAlertType(job.type)) {
@@ -816,7 +816,13 @@ export async function buildBoardData(
         matchedRootJobs.map((m) => m.job.id),
       );
 
-  const byColor: Record<BoardColor, number> = { green: 0, blue: 0, orange: 0, pink: 0 };
+  const byColor: Record<BoardColor, number> = {
+    green: 0,
+    blue: 0,
+    orange: 0,
+    pink: 0,
+    gray: 0,
+  };
   const projectMap = new Map<string, BoardTaskCard[]>();
   const matchedJobIds = new Set<string>();
 
