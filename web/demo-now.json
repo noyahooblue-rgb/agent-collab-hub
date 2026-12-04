@@ -1,0 +1,302 @@
+{
+ "timezone": "UTC",
+ "today": "2026-12-01",
+ "waiting_on_owner": [
+  {
+   "job_id": "demoa002",
+   "title": "现场验证",
+   "type": "ruling_request",
+   "status": "queued",
+   "board_color": "orange",
+   "priority": "normal",
+   "project": "示例项目 A",
+   "milestone": "v1.2",
+   "from_member": "azhan",
+   "to_member": "zhixia",
+   "to_role": "reviewer",
+   "assignee_display": "知夏",
+   "claimed_by": null,
+   "lease_expires_at": null,
+   "steps_total": 0,
+   "current_step": 0,
+   "eta": "2026-12-01T12:00:00.000Z",
+   "target_date": "2026-12-01",
+   "overdue_hours": 0,
+   "waiting_hours": 1.5,
+   "block_reason": null,
+   "block_waiting_on": null,
+   "created_at": "2026-12-01T06:30:00.000Z",
+   "updated_at": "2026-12-01T06:30:00.000Z",
+   "alerts": null,
+   "thread": [],
+   "timeline_events": [
+    {
+     "action": "submit",
+     "actor": "azhan",
+     "at": "2026-12-01T06:30:00.000Z",
+     "payload": {}
+    }
+   ]
+  }
+ ],
+ "waiting_on_call": [
+  {
+   "member": "azhan",
+   "items": [
+    {
+     "job_id": "demob002",
+     "title": "接口边界确认",
+     "type": "task",
+     "status": "blocked",
+     "board_color": "pink",
+     "priority": "urgent",
+     "project": "示例项目 B",
+     "milestone": "三期",
+     "from_member": "azhan",
+     "to_member": "xiaoman",
+     "to_role": null,
+     "assignee_display": "小满",
+     "claimed_by": "xiaoman",
+     "lease_expires_at": "2026-12-01T08:20:00.000Z",
+     "steps_total": 3,
+     "current_step": 1,
+     "eta": "2026-12-03T12:00:00.000Z",
+     "target_date": "2026-12-03",
+     "overdue_hours": 3,
+     "waiting_hours": 3,
+     "block_reason": "等待裁定方确认字段命名",
+     "block_waiting_on": "reviewer",
+     "created_at": "2026-12-01T05:00:00.000Z",
+     "updated_at": "2026-12-01T05:00:00.000Z",
+     "alerts": {
+      "job_id": "demob002",
+      "categories": [
+       "stuck",
+       "awaiting_approval"
+      ],
+      "primary_category": "stuck",
+      "strategy_bucket": "stuck",
+      "priority": "urgent",
+      "summaries": [
+       "Job 'demob002' is blocked: 等待裁定方确认字段命名 (waiting on reviewer)",
+       "Job 'demob002' is awaiting approval/decision (task, waiting 180m)"
+      ],
+      "first_detected_at": "2026-12-01T05:05:00.000Z",
+      "last_seen_at": "2026-12-01T08:00:00.000Z",
+      "merged_count": 2
+     },
+     "thread": [],
+     "timeline_events": [
+      {
+       "action": "submit",
+       "actor": "azhan",
+       "at": "2026-12-01T05:00:00.000Z",
+       "payload": {}
+      },
+      {
+       "action": "block",
+       "actor": "xiaoman",
+       "at": "2026-12-01T05:00:00.000Z",
+       "payload": {}
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "alerts": {
+  "jobs": [
+   {
+    "job_id": "demob002",
+    "categories": [
+     "stuck",
+     "awaiting_approval"
+    ],
+    "primary_category": "stuck",
+    "strategy_bucket": "stuck",
+    "priority": "urgent",
+    "summaries": [
+     "Job 'demob002' is blocked: 等待裁定方确认字段命名 (waiting on reviewer)",
+     "Job 'demob002' is awaiting approval/decision (task, waiting 180m)"
+    ],
+    "first_detected_at": "2026-12-01T05:05:00.000Z",
+    "last_seen_at": "2026-12-01T08:00:00.000Z",
+    "merged_count": 2
+   },
+   {
+    "job_id": "demob001",
+    "categories": [
+     "queue_held"
+    ],
+    "primary_category": "queue_held",
+    "strategy_bucket": "waiting_too_long",
+    "priority": "normal",
+    "summaries": [
+     "Job 'demob001' held in 'queued' for 120m waiting on 'xiaoman'"
+    ],
+    "first_detected_at": "2026-12-01T06:30:00.000Z",
+    "last_seen_at": "2026-12-01T08:00:00.000Z",
+    "merged_count": 1
+   }
+  ],
+  "system": []
+ },
+ "today_summary": {
+  "done": [
+   {
+    "job_id": "demoa001",
+    "title": "四批全部通过",
+    "type": "task",
+    "status": "done",
+    "board_color": "green",
+    "priority": "normal",
+    "project": "示例项目 A",
+    "milestone": "v1.1",
+    "from_member": "zhixia",
+    "to_member": "azhan",
+    "to_role": null,
+    "assignee_display": "阿栈",
+    "claimed_by": "azhan",
+    "lease_expires_at": null,
+    "steps_total": 2,
+    "current_step": 2,
+    "eta": "2026-11-30T10:00:00.000Z",
+    "target_date": "2026-11-30",
+    "overdue_hours": 0,
+    "waiting_hours": 0,
+    "block_reason": null,
+    "block_waiting_on": null,
+    "created_at": "2026-11-29T08:00:00.000Z",
+    "updated_at": "2026-11-30T09:30:00.000Z",
+    "alerts": null,
+    "thread": [
+     {
+      "job_id": "demoa009",
+      "type": "delivery",
+      "title": "v1.1 回归交付完成",
+      "from_member": "azhan",
+      "to_member": "zhixia",
+      "status": "done",
+      "created_at": "2026-11-30T09:30:00.000Z"
+     }
+    ],
+    "timeline_events": [
+     {
+      "action": "submit",
+      "actor": "zhixia",
+      "at": "2026-11-29T08:00:00.000Z",
+      "payload": {}
+     },
+     {
+      "action": "close",
+      "actor": "azhan",
+      "at": "2026-11-30T09:30:00.000Z",
+      "payload": {}
+     }
+    ]
+   }
+  ],
+  "due": [
+   {
+    "job_id": "demoa002",
+    "title": "现场验证",
+    "type": "ruling_request",
+    "status": "queued",
+    "board_color": "orange",
+    "priority": "normal",
+    "project": "示例项目 A",
+    "milestone": "v1.2",
+    "from_member": "azhan",
+    "to_member": "zhixia",
+    "to_role": "reviewer",
+    "assignee_display": "知夏",
+    "claimed_by": null,
+    "lease_expires_at": null,
+    "steps_total": 0,
+    "current_step": 0,
+    "eta": "2026-12-01T12:00:00.000Z",
+    "target_date": "2026-12-01",
+    "overdue_hours": 0,
+    "waiting_hours": 1.5,
+    "block_reason": null,
+    "block_waiting_on": null,
+    "created_at": "2026-12-01T06:30:00.000Z",
+    "updated_at": "2026-12-01T06:30:00.000Z",
+    "alerts": null,
+    "thread": [],
+    "timeline_events": [
+     {
+      "action": "submit",
+      "actor": "azhan",
+      "at": "2026-12-01T06:30:00.000Z",
+      "payload": {}
+     }
+    ]
+   },
+   {
+    "job_id": "demoa003",
+    "title": "明细修正",
+    "type": "task",
+    "status": "in_progress",
+    "board_color": "blue",
+    "priority": "normal",
+    "project": "示例项目 A",
+    "milestone": "v1.2",
+    "from_member": "zhixia",
+    "to_member": "xiaoman",
+    "to_role": null,
+    "assignee_display": "小满",
+    "claimed_by": "xiaoman",
+    "lease_expires_at": "2026-12-01T08:30:00.000Z",
+    "steps_total": 3,
+    "current_step": 1,
+    "eta": "2026-12-01T18:00:00.000Z",
+    "target_date": "2026-12-01",
+    "overdue_hours": 0,
+    "waiting_hours": 0.2,
+    "block_reason": null,
+    "block_waiting_on": null,
+    "created_at": "2026-12-01T07:00:00.000Z",
+    "updated_at": "2026-12-01T07:45:00.000Z",
+    "alerts": null,
+    "thread": [],
+    "timeline_events": [
+     {
+      "action": "submit",
+      "actor": "zhixia",
+      "at": "2026-12-01T07:00:00.000Z",
+      "payload": {}
+     },
+     {
+      "action": "start",
+      "actor": "xiaoman",
+      "at": "2026-12-01T07:45:00.000Z",
+      "payload": {}
+     }
+    ]
+   }
+  ]
+ },
+ "projects": [
+  {
+   "name": "示例项目 A",
+   "current_milestone": "v1.2",
+   "progress": {
+    "done": 0,
+    "total": 2
+   },
+   "next_delivery_date": "2026-12-01"
+  },
+  {
+   "name": "示例项目 B",
+   "current_milestone": "三期",
+   "progress": {
+    "done": 0,
+    "total": 2
+   },
+   "next_delivery_date": "2026-12-03"
+  }
+ ],
+ "shelved_count": 0,
+ "waiting_prereq_count": 0
+}

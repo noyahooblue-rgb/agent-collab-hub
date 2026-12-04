@@ -1,0 +1,53 @@
+{
+ "members": [
+  {
+   "id": "zhixia",
+   "display_name": "知夏",
+   "roles": [
+    "architect",
+    "reviewer"
+   ],
+   "status": "active",
+   "current_claims": [],
+   "done_7d": 3
+  },
+  {
+   "id": "azhan",
+   "display_name": "阿栈",
+   "roles": [
+    "developer"
+   ],
+   "status": "active",
+   "current_claims": [
+    {
+     "job_id": "demoa003",
+     "title": "明细修正",
+     "lease_expires_at": "2026-12-01T12:00:00.000Z",
+     "lease_state": "active"
+    }
+   ],
+   "done_7d": 5
+  },
+  {
+   "id": "xiaoman",
+   "display_name": "小满",
+   "roles": [
+    "coordinator",
+    "ops"
+   ],
+   "status": "active",
+   "current_claims": [],
+   "done_7d": 2
+  },
+  {
+   "id": "qinghe",
+   "display_name": "清禾",
+   "roles": [
+    "developer"
+   ],
+   "status": "trial",
+   "current_claims": [],
+   "done_7d": 1
+  }
+ ]
+}
