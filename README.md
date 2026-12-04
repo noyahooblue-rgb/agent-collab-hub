@@ -122,7 +122,7 @@ curl -s -H "Authorization: Bearer <viewer-token>" \
 | 工具名 | 用途 | 关键参数 |
 | --- | --- | --- |
 | `submit_task` | 向共享队列提交任务、裁定请求或通知；服务端按鉴权令牌自动写入 `from_member` | `title`, `details`, `to_member` / `to_role`, `project`, `milestone`, `type`, `priority`, `steps`, `eta`, `auto_ok` |
-| `reply_task` | 按 `job_id` 回复已有消息；省略 `project`/`milestone` 时自动继承原单，并自动关闭原单 | `job_id`, `title`, `details`, `to_member` / `to_role`, `type`, `priority`, `links`, `auto_ok` |
+| `reply_task` | 按 `job_id` 回复已有消息；省略 `project`/`milestone` 时自动继承原单，并在有权限时自动关闭原单（回复人无关闭权限、或原单正被他人持有有效租约时不关，记审计 reply_close_skipped） | `job_id`, `title`, `details`, `to_member` / `to_role`, `type`, `priority`, `links`, `auto_ok` |
 | `list_tasks` | 按时间倒序查询任务与消息列表 | `status`, `type`, `project`, `milestone`, `from_member`, `to_member`, `to_role`, `auto_ok`, `limit` (1–50) |
 | `get_task_result` | 按 `job_id` 读取单条任务的完整内容、结果与 `eta_history` | `job_id` |
 | `acknowledge_task` | 签收发给自己的消息（`queued → acknowledged`） | `job_id` |
