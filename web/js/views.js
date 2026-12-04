@@ -968,8 +968,9 @@ export function renderSearchResults(items, searchState) {
  * BOARD VIEW (preserved v1 dual-view)
  * =========================== */
 export function renderBoardView(boardData, state) {
+  const isHalloween = state.theme === "halloween";
   if (!boardData) {
-    return `<div><h1 class="lt">白板</h1><p class="sub">正在加载...</p></div>`;
+    return `<div><h1 class="lt">${isHalloween ? "缝合怪工位" : "白板"}</h1><p class="sub">正在加载...</p></div>`;
   }
 
   const tz = boardData.timezone || "UTC";
@@ -986,10 +987,10 @@ export function renderBoardView(boardData, state) {
 
   const legendHtml = `
     <div class="board-legend" aria-label="状态图例">
-      <span class="leg-item"><span class="leg-swatch green"></span>已完成</span>
+      <span class="leg-item"><span class="leg-swatch green"></span>${isHalloween ? "已完成 · 南瓜灯" : "已完成"}</span>
       <span class="leg-item"><span class="leg-swatch blue"></span>进行中</span>
       <span class="leg-item"><span class="leg-swatch orange"></span>等人处理</span>
-      <span class="leg-item"><span class="leg-swatch pink"></span>超时/卡住</span>
+      <span class="leg-item"><span class="leg-swatch pink"></span>${isHalloween ? "卡住 · 墓碑" : "超时/卡住"}</span>
     </div>
   `;
 
@@ -997,8 +998,8 @@ export function renderBoardView(boardData, state) {
   const header = `
     <div class="board-head-row">
       <div>
-        <h1 class="lt">白板</h1>
-        <p class="sub">一眼看清：每个项目到哪了、谁在做、哪天完</p>
+        <h1 class="lt">${isHalloween ? "缝合怪工位" : "白板"}</h1>
+        <p class="sub">${isHalloween ? "五个 AI 缝在一条队列里干活" : "一眼看清：每个项目到哪了、谁在做、哪天完"}</p>
       </div>
       ${legendHtml}
     </div>

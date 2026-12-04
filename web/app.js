@@ -25,6 +25,7 @@ import {
 } from "./js/views.js";
 
 const SEARCH_STORAGE_KEY = "ach_space_search_v2";
+const THEME_STORAGE_KEY = "ach_theme";
 const REFRESH_INTERVAL_MS = 60_000;
 const STALE_THRESHOLD_MS = 20 * 60_000;
 
@@ -47,6 +48,14 @@ function loadSavedSearch() {
   return { query: "", type: "", project: "", member: "", showReceipts: false };
 }
 
+function loadSavedTheme() {
+  try {
+    return localStorage.getItem(THEME_STORAGE_KEY) === "halloween" ? "halloween" : "";
+  } catch {
+    return "";
+  }
+}
+
 function persistSearch(s) {
   try {
     localStorage.setItem(
@@ -66,6 +75,7 @@ function persistSearch(s) {
 const state = {
   token: getSavedToken(),
   activeTab: "now",
+  theme: loadSavedTheme(), // "" | "halloween"
   boardMode: window.innerWidth >= 900 ? "canvas" : "agenda",
   boardZoom: 1,
   collapsedLanes: new Set(),
@@ -130,6 +140,19 @@ function showToast(message) {
   state.toastTimerId = setTimeout(() => {
     els.toast.hidden = true;
   }, 2000);
+}
+
+function applyTheme() {
+  if (state.theme === "halloween") {
+    document.documentElement.dataset.theme = "halloween";
+  } else {
+    delete document.documentElement.dataset.theme;
+  }
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, state.theme);
+  } catch {
+    // ignore
+  }
 }
 
 function hydrateDynamicLayout(rootEl) {
@@ -648,6 +671,15 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  const themeBtn = e.target.closest("[data-toggle-theme]");
+  if (themeBtn) {
+    state.theme = state.theme === "halloween" ? "" : "halloween";
+    applyTheme();
+    renderActiveTab();
+    showToast(state.theme === "halloween" ? "已切换到万圣主题" : "已恢复默认主题");
+    return;
+  }
+
   const openSearchBtn = e.target.closest("[data-open-search]");
   if (openSearchBtn) {
     await openSearchView();
@@ -762,6 +794,7 @@ document.addEventListener("click", async (e) => {
 
 // Bootstrap
 async function init() {
+  applyTheme();
   if (!state.token) {
     showLogin();
     return;
