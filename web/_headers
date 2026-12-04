@@ -1,4 +1,5 @@
+# Content-Security-Policy (including configurable frame-ancestors via CSP_FRAME_ANCESTORS)
+# is set uniformly by the Worker for all API and static asset responses.
 /*
-  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'self' https://muse.ai https://*.muse.ai; form-action 'none'
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer

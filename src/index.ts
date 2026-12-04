@@ -15,22 +15,30 @@ import {
 } from "./space.ts";
 import { HubError, type Env } from "./types.ts";
 
-const STRICT_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'self' https://muse.ai https://*.muse.ai; form-action 'none'";
+function buildStrictCsp(env?: Pick<Env, "CSP_FRAME_ANCESTORS">): string {
+  const raw = env?.CSP_FRAME_ANCESTORS?.trim() ?? "";
+  const frameAncestors = raw.length > 0 && !/[;\r\n]/.test(raw) ? raw : "'none'";
+  return `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors ${frameAncestors}; form-action 'none'`;
+}
 
-function applySecurityHeaders(headers: Headers): void {
-  headers.set("content-security-policy", STRICT_CSP);
+function applySecurityHeaders(headers: Headers, csp: string): void {
+  headers.set("content-security-policy", csp);
   headers.set("x-content-type-options", "nosniff");
   headers.set("referrer-policy", "no-referrer");
 }
 
-function json(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
+function jsonWithCsp(
+  body: unknown,
+  status: number,
+  csp: string,
+  extraHeaders?: Record<string, string>,
+): Response {
   const headers = new Headers({
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
     ...(extraHeaders ?? {}),
   });
-  applySecurityHeaders(headers);
+  applySecurityHeaders(headers, csp);
   return new Response(JSON.stringify(body), { status, headers });
 }
 
@@ -43,26 +51,31 @@ function hasQueryTokenParam(searchParams: URLSearchParams): boolean {
   return false;
 }
 
-async function requireViewerAuth(request: Request, env: Env): Promise<Response | null> {
+async function requireViewerAuth(
+  request: Request,
+  env: Env,
+  csp: string,
+): Promise<Response | null> {
   const rawToken = extractBearerToken(request);
   if (!rawToken) {
-    return json({ error: "UNAUTHORIZED", message: "Missing viewer token" }, 401);
+    return jsonWithCsp({ error: "UNAUTHORIZED", message: "Missing viewer token" }, 401, csp);
   }
   try {
     await authenticateBoardViewer(env.DB, rawToken);
     return null;
   } catch (err) {
     if (err instanceof HubError) {
-      return json(
+      return jsonWithCsp(
         {
           error: err.code,
           message: err.message,
           ...(err.meta ? { details: err.meta } : {}),
         },
         err.httpStatus,
+        csp,
       );
     }
-    return json({ error: "INTERNAL_ERROR", message: "Unexpected server error" }, 500);
+    return jsonWithCsp({ error: "INTERNAL_ERROR", message: "Unexpected server error" }, 500, csp);
   }
 }
 
@@ -70,6 +83,12 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const pathname = url.pathname;
+    const csp = buildStrictCsp(env);
+    const json = (
+      body: unknown,
+      status = 200,
+      extraHeaders?: Record<string, string>,
+    ): Response => jsonWithCsp(body, status, csp, extraHeaders);
 
     if (pathname === "/health" && request.method === "GET") {
       return json({ ok: true, service: "agent-collab-hub" });
@@ -94,7 +113,7 @@ export default {
 
       const isPublic = env.BOARD_PUBLIC?.trim().toLowerCase() === "true";
       if (!isPublic) {
-        const authErr = await requireViewerAuth(request, env);
+        const authErr = await requireViewerAuth(request, env, csp);
         if (authErr) return authErr;
       }
 
@@ -115,7 +134,7 @@ export default {
           405,
         );
       }
-      const authErr = await requireViewerAuth(request, env);
+      const authErr = await requireViewerAuth(request, env, csp);
       if (authErr) return authErr;
 
       try {
@@ -133,7 +152,7 @@ export default {
           405,
         );
       }
-      const authErr = await requireViewerAuth(request, env);
+      const authErr = await requireViewerAuth(request, env, csp);
       if (authErr) return authErr;
 
       try {
@@ -154,7 +173,7 @@ export default {
           405,
         );
       }
-      const authErr = await requireViewerAuth(request, env);
+      const authErr = await requireViewerAuth(request, env, csp);
       if (authErr) return authErr;
 
       let rawId: string;
@@ -209,7 +228,7 @@ export default {
         }
         const mcpRes = await handleMcpRequest(request, env, actor);
         const headers = new Headers(mcpRes.headers);
-        applySecurityHeaders(headers);
+        applySecurityHeaders(headers, csp);
         return new Response(mcpRes.body, {
           status: mcpRes.status,
           statusText: mcpRes.statusText,
@@ -233,7 +252,7 @@ export default {
     if (env.ASSETS && !pathname.startsWith("/api/")) {
       const assetRes = await env.ASSETS.fetch(request);
       const headers = new Headers(assetRes.headers);
-      applySecurityHeaders(headers);
+      applySecurityHeaders(headers, csp);
       return new Response(assetRes.body, {
         status: assetRes.status,
         statusText: assetRes.statusText,
