@@ -3,6 +3,7 @@
 
 ALTER TABLE jobs ADD COLUMN acceptance_criteria TEXT;
 ALTER TABLE jobs ADD COLUMN merged_into TEXT;
+ALTER TABLE jobs ADD COLUMN delivered_by TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_jobs_merged_into ON jobs (merged_into);
 

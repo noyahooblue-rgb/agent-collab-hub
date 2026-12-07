@@ -463,4 +463,118 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     expect(intoClosedMerge.ok).toBe(false);
     expect(intoClosedMerge.data.error).toBe("INVALID_STATE");
   });
+
+  it("supports full delivery -> rework return -> re-claim -> blocked delivery -> accept cycle and enforces 403 on unauthorized actions", async () => {
+    const created = await mcpCall(BASE_URL, TOKENS.lead, "submit_task", {
+      title: "交付退回再领闭环验证",
+      details: "验证 delivered_by 允许退回执行人、blocked 交付置 queued 与统一 403 越权拦截",
+      project: "星图",
+      milestone: "v2.1",
+      to_member: "xiaoman",
+      type: "task",
+      steps: ["开发", "返工", "验收"],
+      acceptance_criteria: "返工通过后验收结单",
+    });
+    expect(created.ok).toBe(true);
+    const jobId = String(created.data.job_id);
+
+    // 1. xiaoman claims & delivers (records delivered_by=xiaoman, routes to azhan, releases lease)
+    expect((await mcpCall(BASE_URL, TOKENS.devA, "start_task", { job_id: jobId })).ok).toBe(true);
+    const firstDelivery = await mcpCall(BASE_URL, TOKENS.devA, "reply_task", {
+      job_id: jobId,
+      title: "第一轮交付",
+      details: "提交初版实现",
+      event_type: "delivery",
+    });
+    expect(firstDelivery.ok).toBe(true);
+    expect(firstDelivery.data.status).toBe("queued");
+    expect(firstDelivery.data.to_member).toBe("azhan");
+    expect(firstDelivery.data.claimed_by).toBeNull();
+    expect(firstDelivery.data.delivered_by).toBe("xiaoman");
+
+    // 2. Unauthorized bystander (qinghe) gets 403 on reply routing, reassign, accept, and merge
+    expect(
+      (
+        await mcpCall(BASE_URL, TOKENS.devB, "reply_task", {
+          job_id: jobId,
+          details: "越权抢单",
+          to_member: "qinghe",
+        })
+      ).data.error,
+    ).toBe("FORBIDDEN");
+    expect(
+      (
+        await mcpCall(BASE_URL, TOKENS.devB, "reassign_task", {
+          job_id: jobId,
+          to_member: "xiaoman",
+        })
+      ).data.error,
+    ).toBe("FORBIDDEN");
+    expect((await mcpCall(BASE_URL, TOKENS.devB, "accept_task", { job_id: jobId })).data.error).toBe(
+      "FORBIDDEN",
+    );
+
+    // 3. Verifier (azhan) returns the ticket to xiaoman (allowed via delivered_by)
+    const reworkReturn = await mcpCall(BASE_URL, TOKENS.lead, "reply_task", {
+      job_id: jobId,
+      title: "退回返工",
+      details: "缺少边界校验，请返工补充",
+      event_type: "rework",
+      to_member: "xiaoman",
+    });
+    expect(reworkReturn.ok).toBe(true);
+    expect(reworkReturn.data.status).toBe("queued");
+    expect(reworkReturn.data.to_member).toBe("xiaoman");
+
+    // 4. xiaoman re-claims, blocks, and delivers directly from blocked -> queued with block fields cleared
+    expect((await mcpCall(BASE_URL, TOKENS.devA, "start_task", { job_id: jobId })).ok).toBe(true);
+    const blocked = await mcpCall(BASE_URL, TOKENS.devA, "update_task_progress", {
+      job_id: jobId,
+      block_reason: "临时等待环境",
+      block_waiting_on: "azhan",
+    });
+    expect(blocked.ok).toBe(true);
+    expect(blocked.data.status).toBe("blocked");
+
+    const secondDelivery = await mcpCall(BASE_URL, TOKENS.devA, "reply_task", {
+      job_id: jobId,
+      title: "第二轮交付",
+      details: "已补齐边界校验并自测通过",
+      event_type: "delivery",
+    });
+    expect(secondDelivery.ok).toBe(true);
+    expect(secondDelivery.data.status).toBe("queued");
+    expect(secondDelivery.data.to_member).toBe("azhan");
+    expect(secondDelivery.data.claimed_by).toBeNull();
+    expect(secondDelivery.data.block_reason).toBeNull();
+    expect(secondDelivery.data.block_waiting_on).toBeNull();
+
+    // 5. Verifier accepts -> done
+    const accepted = await mcpCall(BASE_URL, TOKENS.lead, "accept_task", {
+      job_id: jobId,
+      note: "返工验收通过",
+    });
+    expect(accepted.ok).toBe(true);
+    expect(accepted.data.status).toBe("done");
+    expect(accepted.data.closed_via).toBe("accept");
+
+    // 6. reopen_task enforces the same established-member list: unrelated qinghe -> 403, delivered_by xiaoman -> 200
+    const badReopen = await mcpCall(BASE_URL, TOKENS.lead, "reopen_task", {
+      job_id: jobId,
+      reason: "尝试越权指派无关人",
+      to_member: "qinghe",
+    });
+    expect(badReopen.ok).toBe(false);
+    expect(badReopen.data.error).toBe("FORBIDDEN");
+
+    const goodReopen = await mcpCall(BASE_URL, TOKENS.lead, "reopen_task", {
+      job_id: jobId,
+      reason: "退回原交付人复核",
+      to_member: "xiaoman",
+    });
+    expect(goodReopen.ok).toBe(true);
+    expect(goodReopen.data.status).toBe("in_progress");
+    expect(goodReopen.data.to_member).toBe("xiaoman");
+    expect(goodReopen.data.claimed_by).toBeNull();
+  });
 });

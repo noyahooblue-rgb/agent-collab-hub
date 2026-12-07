@@ -181,6 +181,7 @@ export function formatJobRow(
     eta: row.eta,
     acceptance_criteria: row.acceptance_criteria ?? null,
     merged_into: row.merged_into ?? null,
+    delivered_by: row.delivered_by ?? null,
     claimed_by: row.claimed_by,
     claimed_at: row.claimed_at,
     lease_expires_at: row.lease_expires_at,
@@ -578,11 +579,12 @@ function isJobParticipant(
 }
 
 function getEstablishedTicketMembers(
-  job: Pick<JobRow, "from_member" | "to_member" | "claimed_by">,
+  job: Pick<JobRow, "from_member" | "to_member" | "claimed_by" | "delivered_by">,
 ): Set<string> {
   const allowed = new Set<string>([job.from_member]);
   if (job.to_member) allowed.add(job.to_member);
   if (job.claimed_by) allowed.add(job.claimed_by);
+  if (job.delivered_by) allowed.add(job.delivered_by);
   return allowed;
 }
 
@@ -654,13 +656,27 @@ export async function replyTask(
   let nextClaimedBy = target.claimed_by;
   let nextClaimedAt = target.claimed_at;
   let nextLeaseExpiresAt = target.lease_expires_at;
+  let nextBlockReason = target.block_reason;
+  let nextBlockWaitingOn = target.block_waiting_on;
+  let nextDeliveredBy = target.delivered_by ?? null;
   let routed = false;
 
   if (participant && (toMember !== null || toRole !== null)) {
     nextToMember = toMember;
     nextToRole = toRole;
     routed = true;
-    if (nextClaimedBy !== null && (nextToMember === null || nextToMember !== nextClaimedBy)) {
+    if (eventType === "delivery") {
+      nextDeliveredBy = actor.id;
+      if (nextStatus === "in_progress" || nextStatus === "blocked") {
+        assertValidStatusTransition(target.id, target.status, "queued", "delivery");
+        nextStatus = "queued";
+      }
+      nextClaimedBy = null;
+      nextClaimedAt = null;
+      nextLeaseExpiresAt = null;
+      nextBlockReason = null;
+      nextBlockWaitingOn = null;
+    } else if (nextClaimedBy !== null && (nextToMember === null || nextToMember !== nextClaimedBy)) {
       if (nextStatus === "in_progress") {
         assertValidStatusTransition(target.id, target.status, "queued", "reply_route");
         nextStatus = "queued";
@@ -670,18 +686,21 @@ export async function replyTask(
       nextLeaseExpiresAt = null;
     }
   } else if (participant && eventType === "delivery") {
+    nextDeliveredBy = actor.id;
     if (target.from_member !== actor.id) {
       nextToMember = target.from_member;
       nextToRole = null;
       routed = true;
     }
-    if (nextStatus === "in_progress") {
+    if (nextStatus === "in_progress" || nextStatus === "blocked") {
       assertValidStatusTransition(target.id, target.status, "queued", "delivery");
       nextStatus = "queued";
     }
     nextClaimedBy = null;
     nextClaimedAt = null;
     nextLeaseExpiresAt = null;
+    nextBlockReason = null;
+    nextBlockWaitingOn = null;
   }
 
   await db.batch([
@@ -694,6 +713,9 @@ export async function replyTask(
              claimed_by = ?,
              claimed_at = ?,
              lease_expires_at = ?,
+             block_reason = ?,
+             block_waiting_on = ?,
+             delivered_by = ?,
              updated_at = ?
          WHERE id = ?`,
       )
@@ -704,6 +726,9 @@ export async function replyTask(
         nextClaimedBy,
         nextClaimedAt,
         nextLeaseExpiresAt,
+        nextBlockReason,
+        nextBlockWaitingOn,
+        nextDeliveredBy,
         now,
         target.id,
       ),
@@ -1651,6 +1676,18 @@ export async function reopenTask(
     );
   }
   assertValidStatusTransition(job.id, job.status, "in_progress", "reopen");
+
+  if (toMember !== null) {
+    const allowedMembers = getEstablishedTicketMembers(job);
+    if (!allowedMembers.has(toMember)) {
+      throw new HubError(
+        "FORBIDDEN",
+        `reopen_task only allows routing to established participants of job '${job.id}' (cannot route to '${toMember}')`,
+        403,
+        { job_id: job.id, requested_to_member: toMember, allowed_members: [...allowedMembers] },
+      );
+    }
+  }
 
   const now = nowIso();
   const nextToMember = toMember !== null || toRole !== null ? toMember : job.to_member;

@@ -137,6 +137,7 @@ export interface JobRow {
   shelved_reason?: string | null;
   acceptance_criteria?: string | null;
   merged_into?: string | null;
+  delivered_by?: string | null;
   result_text: string | null;
   result_links: string | null;
   result_revisions: number;
@@ -222,6 +223,7 @@ export interface JobView {
   eta_history?: EtaHistoryEntry[];
   acceptance_criteria?: string | null;
   merged_into?: string | null;
+  delivered_by?: string | null;
   next_actor?: string | null;
   next_action?: string | null;
   my_turn?: boolean;
