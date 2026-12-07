@@ -227,7 +227,36 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     expect(thirdClaim.ok).toBe(false);
     expect(thirdClaim.data.error).toBe("WIP_LIMIT_EXCEEDED");
 
-    // 4. Single-ticket reply_task appends to job_events without creating a new job row
+    // 3b. Security: non-participant (qinghe) CANNOT hijack id1 via reply_task(to_member=qinghe), accept_task, or reassign_task
+    const hijackReply = await mcpCall(BASE_URL, TOKENS.devB, "reply_task", {
+      job_id: id1,
+      details: "越权改路由尝试",
+      to_member: "qinghe",
+    });
+    expect(hijackReply.ok).toBe(false);
+    expect(hijackReply.data.error).toBe("FORBIDDEN");
+
+    // Non-participant CAN append a pure comment, which must NOT grant reassign/accept permissions
+    const pureComment = await mcpCall(BASE_URL, TOKENS.devB, "reply_task", {
+      job_id: id1,
+      details: "旁观成员纯评论",
+      event_type: "comment",
+    });
+    expect(pureComment.ok).toBe(true);
+    expect(pureComment.data.to_member).toBe("xiaoman");
+
+    const unauthAccept = await mcpCall(BASE_URL, TOKENS.devB, "accept_task", { job_id: id1 });
+    expect(unauthAccept.ok).toBe(false);
+    expect(unauthAccept.data.error).toBe("FORBIDDEN");
+
+    const unauthReassign = await mcpCall(BASE_URL, TOKENS.devB, "reassign_task", {
+      job_id: id1,
+      to_member: "azhan",
+    });
+    expect(unauthReassign.ok).toBe(false);
+    expect(unauthReassign.data.error).toBe("FORBIDDEN");
+
+    // 4. Single-ticket reply_task(delivery) appends to job_events, routes to azhan, AND releases xiaoman's WIP slot immediately
     const delivery = await mcpCall(BASE_URL, TOKENS.devA, "reply_task", {
       job_id: id1,
       title: "首次交付",
@@ -238,7 +267,35 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     expect(delivery.ok).toBe(true);
     expect(delivery.data.job_id).toBe(id1);
     expect(delivery.data.to_member).toBe("azhan");
-    expect((delivery.data.events as Array<{ event_type: string }>).length).toBe(1);
+    expect(delivery.data.claimed_by).toBeNull();
+    expect(delivery.data.status).toBe("queued");
+    expect((delivery.data.events as Array<{ event_type: string }>).length).toBe(2);
+
+    // Because delivery freed xiaoman's WIP slot, xiaoman can now claim id3 immediately BEFORE id1 is accepted!
+    const claimId3AfterDelivery = await mcpCall(BASE_URL, TOKENS.devA, "start_task", { job_id: id3 });
+    expect(claimId3AfterDelivery.ok).toBe(true);
+    // Close id3 so xiaoman returns to 1/2 WIP for subsequent assertions
+    expect((await mcpCall(BASE_URL, TOKENS.devA, "close_task", { job_id: id3 })).ok).toBe(true);
+
+    // Verifier azhan sees id1 in list_tasks(mine=true, open=true) with my_turn=true & next_actor=azhan
+    const leadTodo = await mcpCall(BASE_URL, TOKENS.lead, "list_tasks", {
+      mine: true,
+      open: true,
+      my_turn: true,
+      limit: 20,
+    });
+    expect(leadTodo.ok).toBe(true);
+    const leadItems = leadTodo.data as unknown as Array<{
+      job_id: string;
+      next_actor: string;
+      next_action: string;
+      my_turn: boolean;
+    }>;
+    const deliveredItem = leadItems.find((j) => j.job_id === id1);
+    expect(deliveredItem).toBeDefined();
+    expect(deliveredItem?.next_actor).toBe("azhan");
+    expect(deliveredItem?.next_action).toBe("验收结单");
+    expect(deliveredItem?.my_turn).toBe(true);
 
     // Verify Space task detail exposes job_events metadata WITHOUT leaking CANARY_EVENT_BODY
     // and computes next_actor/next_action ("轮到 阿栈：验收结单")
@@ -249,12 +306,12 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     const spaceDetailText = await spaceDetailRes.text();
     expect(spaceDetailText).not.toContain(CANARY_EVENT_BODY);
     const spaceDetail = JSON.parse(spaceDetailText) as SpaceTaskDetailResponse;
-    expect(spaceDetail.job_events).toHaveLength(1);
-    expect(spaceDetail.job_events[0]?.event_type).toBe("delivery");
+    expect(spaceDetail.job_events).toHaveLength(2);
+    expect(spaceDetail.job_events[1]?.event_type).toBe("delivery");
     expect(spaceDetail.task.next_actor).toBe("azhan");
     expect(spaceDetail.task.next_action).toBe("验收结单");
 
-    // 5. Verifier (from_member azhan) accepts id1 -> immediately done (closed_via=accept), freeing WIP slot
+    // 5. Verifier (from_member azhan) accepts id1 -> immediately done (closed_via=accept)
     const accepted = await mcpCall(BASE_URL, TOKENS.lead, "accept_task", {
       job_id: id1,
       note: "全部验收标准满足",
@@ -263,6 +320,14 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     expect(accepted.data.status).toBe("done");
     expect(accepted.data.closed_by).toBe("azhan");
     expect(accepted.data.closed_via).toBe("accept");
+
+    // Replying to a closed (done) job must be rejected (409 INVALID_STATE; must reopen first)
+    const replyClosed = await mcpCall(BASE_URL, TOKENS.lead, "reply_task", {
+      job_id: id1,
+      details: "已结单不应允许直接回复",
+    });
+    expect(replyClosed.ok).toBe(false);
+    expect(replyClosed.data.error).toBe("INVALID_STATE");
 
     // open=true now excludes id1
     const afterAccept = await mcpCall(BASE_URL, TOKENS.devA, "list_tasks", {
@@ -273,7 +338,8 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     const openIds = (afterAccept.data as unknown as Array<{ job_id: string }>).map((j) => j.job_id);
     expect(openIds).not.toContain(id1);
 
-    // 6. Reopen (done -> in_progress) and Reassign (rejects arbitrary third party, allows handoff among ticket roles)
+    // 6. Reopen (done -> in_progress) does NOT stamp unclaimed xiaoman as claimed_by;
+    //    and reassign rejects unrelated qinghe even though qinghe commented earlier!
     const reopened = await mcpCall(BASE_URL, TOKENS.lead, "reopen_task", {
       job_id: id1,
       reason: "补一例边界测试",
@@ -282,8 +348,9 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     expect(reopened.ok).toBe(true);
     expect(reopened.data.status).toBe("in_progress");
     expect(reopened.data.closed_at).toBeNull();
+    expect(reopened.data.claimed_by).toBeNull();
 
-    // Arbitrary reassignment to unrelated member qinghe must be rejected (403 FORBIDDEN)
+    // Arbitrary reassignment to qinghe must STILL be rejected (403 FORBIDDEN) — job_events does NOT expand allowed list
     const badReassign = await mcpCall(BASE_URL, TOKENS.lead, "reassign_task", {
       job_id: id1,
       to_member: "qinghe",
@@ -292,7 +359,7 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     expect(badReassign.ok).toBe(false);
     expect(badReassign.data.error).toBe("FORBIDDEN");
 
-    // Switching back to ticket's established verifier (azhan = from_member) succeeds and releases xiaoman's lease
+    // Switching back to ticket's established verifier (azhan = from_member) succeeds
     const reassigned = await mcpCall(BASE_URL, TOKENS.lead, "reassign_task", {
       job_id: id1,
       to_member: "azhan",
@@ -300,7 +367,6 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     });
     expect(reassigned.ok).toBe(true);
     expect(reassigned.data.to_member).toBe("azhan");
-    expect(reassigned.data.status).toBe("queued");
     expect(reassigned.data.claimed_by).toBeNull();
 
     // 7. Submitter (from_member azhan) can also close_task directly even while xiaoman holds id2
@@ -346,7 +412,16 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     expect(chaoxi.open_tasks.every((t) => typeof t.stalled_days === "number")).toBe(true);
     expect(chaoxi.open_tasks.every((t) => Boolean(t.next_actor && t.next_action))).toBe(true);
 
-    // Merge dupId into targetId -> dupId closed (closed_via=merged, merged_into=targetId), targetId still open with merged_from event
+    // Unauthorized merge by qinghe (not a participant of targetId) -> 403 FORBIDDEN
+    const unauthMerge = await mcpCall(BASE_URL, TOKENS.devB, "merge_task", {
+      source_job_id: dupId,
+      target_job_id: targetId,
+      note: "非目标单参与者越权合并",
+    });
+    expect(unauthMerge.ok).toBe(false);
+    expect(unauthMerge.data.error).toBe("FORBIDDEN");
+
+    // Merge dupId into targetId by azhan (submitter of both) -> succeeds
     const merged = await mcpCall(BASE_URL, TOKENS.lead, "merge_task", {
       source_job_id: dupId,
       target_job_id: targetId,
@@ -362,5 +437,30 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     expect(mergePayload.source.merged_into).toBe(targetId);
     expect(mergePayload.target.status).toBe("queued");
     expect(mergePayload.target.events.some((e) => e.event_type === "merged_from")).toBe(true);
+
+    // Merge chain prevention: merging targetId (which already received dupId) into another job must be rejected
+    const d3 = await mcpCall(BASE_URL, TOKENS.lead, "submit_task", {
+      title: "第三张无关单",
+      details: "测试合并链拦截",
+      project: "潮汐",
+      to_member: "xiaoman",
+      type: "task",
+      steps: ["步一"],
+    });
+    const thirdId = String(d3.data.job_id);
+    const chainMerge = await mcpCall(BASE_URL, TOKENS.lead, "merge_task", {
+      source_job_id: targetId,
+      target_job_id: thirdId,
+    });
+    expect(chainMerge.ok).toBe(false);
+    expect(chainMerge.data.error).toBe("INVALID_STATE");
+
+    // Merging into a closed/merged target (dupId) must also be rejected
+    const intoClosedMerge = await mcpCall(BASE_URL, TOKENS.lead, "merge_task", {
+      source_job_id: thirdId,
+      target_job_id: dupId,
+    });
+    expect(intoClosedMerge.ok).toBe(false);
+    expect(intoClosedMerge.data.error).toBe("INVALID_STATE");
   });
 });

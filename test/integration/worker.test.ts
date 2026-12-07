@@ -583,7 +583,7 @@ describe("agent-collab-hub slice 1 (wrangler dev + D1)", () => {
     expect(blockedTakeover.payload?.block_reason).toBeNull();
     expect(blockedTakeover.payload?.block_waiting_on).toBeNull();
 
-    // New holder xiaoman delivers in-ticket and closes the task
+    // New holder xiaoman delivers in-ticket (releases lease & routes back to zhixia), then zhixia closes
     const holderReply = await callTool(
       "reply_task",
       { job_id: jobId, title: "新持有人正式交付", details: "接管后的持有人在原单提交交付记录", event_type: "delivery" },
@@ -591,11 +591,12 @@ describe("agent-collab-hub slice 1 (wrangler dev + D1)", () => {
     );
     expect(holderReply.isError).toBe(false);
     expect(holderReply.payload?.job_id).toBe(jobId);
-    const holderClose = await callTool("close_task", { job_id: jobId, note: "交付完成" }, TOKENS.xiaoman);
-    expect(holderClose.isError).toBe(false);
+    expect(holderReply.payload?.claimed_by).toBeNull();
+    const verifierClose = await callTool("close_task", { job_id: jobId, note: "交付完成" }, TOKENS.zhixia);
+    expect(verifierClose.isError).toBe(false);
     const parentAfterHolderReply = await callTool("get_task_result", { job_id: jobId }, TOKENS.xiaoman);
     expect(parentAfterHolderReply.payload?.status).toBe("done");
-    expect(parentAfterHolderReply.payload?.closed_by).toBe("xiaoman");
+    expect(parentAfterHolderReply.payload?.closed_by).toBe("zhixia");
   });
 
   it("tracks acknowledge, progress, ETA history, block/unblock, reply auto-close, and close", async () => {

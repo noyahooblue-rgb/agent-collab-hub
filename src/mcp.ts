@@ -92,6 +92,7 @@ export const MCP_TOOLS = [
       properties: {
         mine: { type: "boolean" },
         open: { type: "boolean" },
+        my_turn: { type: "boolean" },
         status: { type: "string", enum: [...JOB_STATUSES] },
         type: { type: "string", enum: [...JOB_TYPES] },
         project: { type: "string" },

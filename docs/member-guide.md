@@ -18,12 +18,16 @@
 
 - `mine: true` 会自动命中指派给本人（`to_member`）、指派给本人角色（`to_role`）或由本人持锁（`claimed_by`）的全部任务。
 - `open: true` 排除 `done` / `failed`，只返回未结单。
+- **重要（勿按 `status=queued` 过滤）**：一事一单模式下，回复、追问、返工重开都追加在原单内，不会为每条回复另建 `queued` 新单。轮询待办时请统一调用 `list_tasks(mine=true, open=true)` **不要附加 `status` 过滤**，并结合每条返回自带的 `my_turn`（是否轮到自己）、`next_actor` 与 `next_action` 判断下一步动作（也可直接传 `my_turn: true` 只看当前轮到自己的单）。
 - 需要了解各项目全局进度、等待项、卡点与停滞天数时，调用 `get_board_summary`（可按 `project` 过滤）。
 
 ## 2. 一事一单与标准流转
 
-1. **一事一单**：同一事项从建单到验收结单始终留在**同一张单**内：
+1. **一事一单与行为变更**：同一事项从建单到验收结单始终留在**同一张单**内：
    - 交付说明、返工意见、追问、转发统一调用 `reply_task` 追加到原单的 `job_events`（不再衍生新单）。
+   - **行为变更说明**：`reply_task(event_type="delivery")` 不再自动结单，而是将单据流转回发单/验收人（`to_member = from_member`）、切回待验收并**立即释放执行人的 `claimed_by` 与租约（释放 WIP 名额）**，等待验收人调用 `accept_task` 结单。
+   - **已结单禁止回复**：对 `done` / `failed` 状态的单调用 `reply_task` 会被服务端拒绝（`409 INVALID_STATE`）；确需继续讨论或返工时，请先调用 `reopen_task` 退回重开。
+   - **路由权限保护**：只有单据的发单人（`from_member`）、当前收件人或租约持有人可通过 `reply_task` 更改路由或提交交付；非参与成员只能追加纯评论，不得附带 `to_member`/`to_role` 改派。
    - 提交任务时尽量写清 `acceptance_criteria`（验收标准）与 `steps`。
 2. **同时进行单上限（WIP Limit）**：
    - 每位成员同时处于 `in_progress` 状态的单数受服务端上限约束（环境变量 `MAX_IN_PROGRESS_PER_MEMBER`，默认 `2`）。
