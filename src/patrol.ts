@@ -101,6 +101,7 @@ export function parsePatrolConfig(env: Env): PatrolConfig {
 export function categoryToStrategyBucket(category: PatrolCategory): PatrolStrategyBucket {
   switch (category) {
     case "awaiting_approval":
+    case "duplicate_candidate":
       return "needs_decision";
     case "queue_held":
       return "waiting_too_long";
@@ -108,6 +109,42 @@ export function categoryToStrategyBucket(category: PatrolCategory): PatrolStrate
     case "delivery_failing":
       return "stuck";
   }
+}
+
+export function normalizeTitleForDedup(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, "")
+    .trim();
+}
+
+/**
+ * Character-bigram Sorensen-Dice similarity (0..1), works for both CJK and Latin titles.
+ */
+export function computeTitleSimilarity(a: string, b: string): number {
+  const na = normalizeTitleForDedup(a);
+  const nb = normalizeTitleForDedup(b);
+  if (na.length < 4 || nb.length < 4) return 0;
+  if (na === nb) return 1;
+
+  const bigrams = (s: string): Map<string, number> => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < s.length - 1; i++) {
+      const gram = s.slice(i, i + 2);
+      map.set(gram, (map.get(gram) ?? 0) + 1);
+    }
+    return map;
+  };
+
+  const mapA = bigrams(na);
+  const mapB = bigrams(nb);
+  let overlap = 0;
+  for (const [gram, countA] of mapA.entries()) {
+    const countB = mapB.get(gram) ?? 0;
+    overlap += Math.min(countA, countB);
+  }
+  const total = na.length - 1 + (nb.length - 1);
+  return total > 0 ? (2 * overlap) / total : 0;
 }
 
 export function getLocalHour(isoTimestamp: string, timeZone: string): number {
@@ -247,6 +284,41 @@ export function evaluatePatrolAlerts(
         summary: `Job '${job.id}' held in '${job.status}' for ${Math.floor(waitingMins)}m waiting on '${target}'`,
         job: jobMeta,
       });
+    }
+  }
+
+  // 5. duplicate_candidate: open root non-shelved jobs in same project with similar titles (alert only, never auto-merge)
+  const openByProject = new Map<string, JobRow[]>();
+  for (const job of jobs) {
+    if (job.status === "done" || job.status === "failed") continue;
+    if (job.shelved_at || job.merged_into || job.reply_to !== null) continue;
+    const proj = job.project?.trim();
+    if (!proj) continue;
+    const list = openByProject.get(proj) ?? [];
+    list.push(job);
+    openByProject.set(proj, list);
+  }
+
+  for (const [proj, projJobs] of openByProject.entries()) {
+    if (projJobs.length < 2) continue;
+    for (let i = 0; i < projJobs.length; i++) {
+      for (let j = i + 1; j < projJobs.length; j++) {
+        const a = projJobs[i]!;
+        const b = projJobs[j]!;
+        const sim = computeTitleSimilarity(a.title, b.title);
+        if (sim >= 0.65) {
+          const sortedIds = [a.id, b.id].sort();
+          const pct = Math.round(sim * 100);
+          candidates.push({
+            entity_key: `dup:${sortedIds[0]}:${sortedIds[1]}`,
+            job_id: b.id,
+            category: "duplicate_candidate",
+            strategy_bucket: categoryToStrategyBucket("duplicate_candidate"),
+            priority: "normal",
+            summary: `Possible duplicate tasks in '${proj}': '${sortedIds[0]}' and '${sortedIds[1]}' (${pct}% title similarity; manual merge_task required)`,
+          });
+        }
+      }
     }
   }
 

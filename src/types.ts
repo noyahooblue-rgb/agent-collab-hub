@@ -26,6 +26,7 @@ export interface Env {
   SPACE_ON_DEMAND_MEMBERS?: string;
   SPACE_LEASE_EXPIRING_MINUTES?: string;
   CSP_FRAME_ANCESTORS?: string;
+  MAX_IN_PROGRESS_PER_MEMBER?: string;
 }
 
 export const PATROL_CATEGORIES = [
@@ -33,6 +34,7 @@ export const PATROL_CATEGORIES = [
   "queue_held",
   "awaiting_approval",
   "delivery_failing",
+  "duplicate_candidate",
 ] as const;
 export type PatrolCategory = (typeof PATROL_CATEGORIES)[number];
 
@@ -133,6 +135,9 @@ export interface JobRow {
   block_waiting_on: string | null;
   shelved_at?: string | null;
   shelved_reason?: string | null;
+  acceptance_criteria?: string | null;
+  merged_into?: string | null;
+  delivered_by?: string | null;
   result_text: string | null;
   result_links: string | null;
   result_revisions: number;
@@ -150,6 +155,51 @@ export interface EtaHistoryEntry {
   reason: string;
   changed_at: string;
   changed_by: string;
+}
+
+export const JOB_EVENT_TYPES = [
+  "reply",
+  "delivery",
+  "rework",
+  "question",
+  "forward",
+  "comment",
+  "receipt",
+  "ruling",
+  "accept",
+  "reopen",
+  "reassign",
+  "merge",
+  "merged_from",
+] as const;
+export type JobEventType = (typeof JOB_EVENT_TYPES)[number];
+
+export interface JobEventRow {
+  id: number;
+  job_id: string;
+  actor: string;
+  event_type: string;
+  title: string | null;
+  content: string;
+  links: string;
+  to_member: string | null;
+  to_role: string | null;
+  meta: string;
+  created_at: string;
+}
+
+export interface JobEventView {
+  id: number;
+  job_id: string;
+  actor: string;
+  event_type: string;
+  title: string | null;
+  content: string;
+  links: string[];
+  to_member: string | null;
+  to_role: string | null;
+  meta: Record<string, unknown>;
+  created_at: string;
 }
 
 export interface JobView {
@@ -171,6 +221,13 @@ export interface JobView {
   current_step: number;
   eta: string | null;
   eta_history?: EtaHistoryEntry[];
+  acceptance_criteria?: string | null;
+  merged_into?: string | null;
+  delivered_by?: string | null;
+  next_actor?: string | null;
+  next_action?: string | null;
+  my_turn?: boolean;
+  events?: JobEventView[];
   claimed_by: string | null;
   claimed_at: string | null;
   lease_expires_at: string | null;
@@ -197,6 +254,7 @@ export type HubErrorCode =
   | "INVALID_INPUT"
   | "INVALID_STATE"
   | "CLAIM_CONFLICT"
+  | "WIP_LIMIT_EXCEEDED"
   | "RATE_LIMITED";
 
 export class HubError extends Error {

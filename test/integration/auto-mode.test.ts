@@ -147,6 +147,8 @@ describe("agent-collab-hub phase 3 slice B (AUTO_MODE, daily limit, 60m auto lea
         "AUTO_DAILY_LIMIT:2",
         "--var",
         "AUTO_LEASE_MINUTES:60",
+        "--var",
+        "MAX_IN_PROGRESS_PER_MEMBER:5",
       ],
       { cwd: ROOT, stdio: "ignore" },
     );

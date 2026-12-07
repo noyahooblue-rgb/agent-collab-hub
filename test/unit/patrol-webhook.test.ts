@@ -163,6 +163,7 @@ describe("patrol night rule & alert classification", () => {
       // stuck: blocked
       makeJob({
         id: "blk00001",
+        title: "数据库迁移权限排查",
         status: "blocked",
         block_reason: "缺少接口文档",
         block_waiting_on: "azhan",
@@ -171,6 +172,7 @@ describe("patrol night rule & alert classification", () => {
       // stuck: expired lease in_progress
       makeJob({
         id: "exp00001",
+        title: "导出报表缓存刷新",
         status: "in_progress",
         claimed_by: "xiaoman",
         lease_expires_at: "2026-01-01T11:50:00.000Z",
@@ -179,6 +181,7 @@ describe("patrol night rule & alert classification", () => {
       // NOT stuck: active lease in_progress
       makeJob({
         id: "ok000001",
+        title: "前端侧边栏样式优化",
         status: "in_progress",
         claimed_by: "xiaoman",
         lease_expires_at: "2026-01-01T12:20:00.000Z",
@@ -187,18 +190,21 @@ describe("patrol night rule & alert classification", () => {
       // queue_held: queued for 45 min (>= 30)
       makeJob({
         id: "qhd00001",
+        title: "支付回调签名验证",
         status: "queued",
         updated_at: "2026-01-01T11:15:00.000Z",
       }),
       // NOT queue_held: queued for 10 min (< 30)
       makeJob({
         id: "qok00001",
+        title: "日志脱敏规则补充",
         status: "queued",
         updated_at: "2026-01-01T11:50:00.000Z",
       }),
       // awaiting_approval: ruling_request
       makeJob({
         id: "rul00001",
+        title: "发布窗口裁定申请",
         status: "queued",
         type: "ruling_request",
         updated_at: "2026-01-01T11:55:00.000Z",

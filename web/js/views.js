@@ -810,12 +810,55 @@ export function renderDetailSheetContent(detail) {
   `
       : "";
 
+  const jobEvents = detail.job_events || [];
+  const jobEventsHtml =
+    jobEvents.length > 0
+      ? `
+    <div>
+      <p class="gh">单内记录（仅显示摘要）</p>
+      <div class="group">
+        ${jobEvents
+          .map((ev) => {
+            const route = ev.to_member
+              ? `${ev.actor} → ${ev.to_member}`
+              : ev.to_role
+                ? `${ev.actor} → @${ev.to_role}`
+                : ev.actor;
+            return `
+              <div class="row">
+                <span class="rb">
+                  <span class="rt rt-15">${esc(ev.title || ev.event_type)}</span>
+                  <span class="rs">${esc(route)} · ${esc(ev.event_type)} · ${esc(formatEventTime(ev.created_at, tz))}</span>
+                </span>
+              </div>
+            `;
+          })
+          .join("")}
+      </div>
+    </div>
+  `
+      : "";
+
   const formatAuditText = (ev) => {
     const p = ev.payload || {};
     if (ev.action === "submit") return "创建任务";
     if (ev.action === "acknowledge") return "签收";
     if (ev.action === "start" || ev.action === "takeover") return "领取";
     if (ev.action === "close") return "完成关单";
+    if (ev.action === "accept") return "验收通过";
+    if (ev.action === "reopen") return "退回重开";
+    if (ev.action === "reassign") {
+      return p.to_member ? `改派给 ${p.to_member}` : "改派处理人";
+    }
+    if (ev.action === "merge") {
+      return p.merged_into ? `已合并至 ${p.merged_into}` : "合并关单";
+    }
+    if (ev.action === "merged_from") {
+      return p.source_job_id ? `合并来源 ${p.source_job_id}` : "合入重复单";
+    }
+    if (ev.action === "job_event") {
+      return p.event_type ? `单内追加：${p.event_type}` : "单内追加记录";
+    }
     if (p.status === "blocked") {
       return p.block_waiting_on ? `卡住，在等 ${p.block_waiting_on}` : "标记卡住";
     }
@@ -829,8 +872,8 @@ export function renderDetailSheetContent(detail) {
   const eventDotCls = (ev) => {
     const p = ev.payload || {};
     if (p.status === "blocked" || ev.action === "patrol_alert") return "bg-red";
-    if (ev.action === "close" || p.status === "done") return "bg-green";
-    if (ev.action === "update_progress" || p.status === "in_progress") return "bg-blue";
+    if (ev.action === "close" || ev.action === "accept" || ev.action === "merge" || p.status === "done") return "bg-green";
+    if (ev.action === "update_progress" || ev.action === "reopen" || p.status === "in_progress") return "bg-blue";
     return "bg-gray";
   };
 
@@ -876,6 +919,11 @@ export function renderDetailSheetContent(detail) {
 
     <div class="group">
       <div class="row"><span class="rb"><span class="rs">项目</span></span><span class="rv c-label">${esc(msName ? `${projName} · ${msName}` : projName)}</span></div>
+      ${
+        t.next_actor_display && t.next_action
+          ? `<div class="row"><span class="rb"><span class="rs">现在轮到</span></span><span class="rv c-tBlue">${esc(`${t.next_actor_display} · ${t.next_action}`)}</span></div>`
+          : ""
+      }
       <div class="row"><span class="rb"><span class="rs">负责人</span></span><span class="rv c-label">${esc(t.assignee_display)}</span></div>
       ${
         t.steps_total > 0
@@ -886,9 +934,11 @@ export function renderDetailSheetContent(detail) {
           : ""
       }
       <div class="row"><span class="rb"><span class="rs">预计完成</span></span><span class="rv c-label">${esc(t.eta ? formatMonthDayTime(t.eta, tz) : "未设定")}</span></div>
+      ${t.merged_into ? `<button type="button" class="row row-click" data-open-task="${esc(t.merged_into)}"><span class="rb"><span class="rs">已合并至</span></span><span class="rv c-tBlue">${esc(t.merged_into)}</span></button>` : ""}
       ${etaChangedText ? `<div class="row"><span class="rb"><span class="rs">改过期</span></span><span class="rv">${esc(etaChangedText)}</span></div>` : ""}
     </div>
 
+    ${jobEventsHtml}
     ${threadHtml}
     ${eventsHtml}
   `;
@@ -1177,13 +1227,15 @@ export function renderBoardView(boardData, state) {
 
         // 3 lines per prototype spec:
         // Line 1: title
-        // Line 2: assignee · step n/m or status (or 等前置)
+        // Line 2: prominent "轮到 <who>：<action>" for open cards (or assignee · done)
         // Line 3: 已超时 N 小时 (if pink/overdue) OR 预计 M月D日
         const line2Text = prereq
           ? `等前置：${prereqDisplay(t)}`
-          : t.steps_total > 0 && t.status !== "done"
-            ? `${t.assignee_display} · 第 ${t.current_step}/${t.steps_total} 步`
-            : `${t.assignee_display} · ${statusLabel(t.status)}`;
+          : t.status !== "done" && t.next_actor_display && t.next_action
+            ? `轮到 ${t.next_actor_display}：${t.next_action}`
+            : t.steps_total > 0 && t.status !== "done"
+              ? `${t.assignee_display} · 第 ${t.current_step}/${t.steps_total} 步`
+              : `${t.assignee_display} · ${statusLabel(t.status)}`;
 
         const isOverdue = !prereq && t.board_color === "pink" && (t.overdue_hours || 0) > 0;
         const line3Text = isOverdue
