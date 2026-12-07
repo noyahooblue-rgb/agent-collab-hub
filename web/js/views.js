@@ -919,6 +919,11 @@ export function renderDetailSheetContent(detail) {
 
     <div class="group">
       <div class="row"><span class="rb"><span class="rs">项目</span></span><span class="rv c-label">${esc(msName ? `${projName} · ${msName}` : projName)}</span></div>
+      ${
+        t.next_actor_display && t.next_action
+          ? `<div class="row"><span class="rb"><span class="rs">现在轮到</span></span><span class="rv c-tBlue">${esc(`${t.next_actor_display} · ${t.next_action}`)}</span></div>`
+          : ""
+      }
       <div class="row"><span class="rb"><span class="rs">负责人</span></span><span class="rv c-label">${esc(t.assignee_display)}</span></div>
       ${
         t.steps_total > 0
@@ -1222,13 +1227,15 @@ export function renderBoardView(boardData, state) {
 
         // 3 lines per prototype spec:
         // Line 1: title
-        // Line 2: assignee · step n/m or status (or 等前置)
+        // Line 2: prominent "轮到 <who>：<action>" for open cards (or assignee · done)
         // Line 3: 已超时 N 小时 (if pink/overdue) OR 预计 M月D日
         const line2Text = prereq
           ? `等前置：${prereqDisplay(t)}`
-          : t.steps_total > 0 && t.status !== "done"
-            ? `${t.assignee_display} · 第 ${t.current_step}/${t.steps_total} 步`
-            : `${t.assignee_display} · ${statusLabel(t.status)}`;
+          : t.status !== "done" && t.next_actor_display && t.next_action
+            ? `轮到 ${t.next_actor_display}：${t.next_action}`
+            : t.steps_total > 0 && t.status !== "done"
+              ? `${t.assignee_display} · 第 ${t.current_step}/${t.steps_total} 步`
+              : `${t.assignee_display} · ${statusLabel(t.status)}`;
 
         const isOverdue = !prereq && t.board_color === "pink" && (t.overdue_hours || 0) > 0;
         const line3Text = isOverdue

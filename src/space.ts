@@ -1,6 +1,7 @@
 import {
   addDaysToYmd,
   computeBoardColor,
+  computeNextTurn,
   computeOverdueHours,
   formatLocalDate,
   hoursBetween,
@@ -47,6 +48,9 @@ export interface SpaceCardSummary {
   board_color: BoardColor;
   priority: JobPriority;
   assignee_display: string;
+  next_actor: string | null;
+  next_actor_display: string | null;
+  next_action: string | null;
   from_member: string;
   to_member: string | null;
   claimed_by: string | null;
@@ -199,6 +203,9 @@ export interface McpBoardOpenTask {
   status: JobStatus;
   priority: JobPriority;
   assignee: string;
+  next_actor: string | null;
+  next_actor_display: string | null;
+  next_action: string | null;
   waiting_on: string | null;
   block_reason: string | null;
   stalled_days: number;
@@ -321,6 +328,7 @@ function toCardSummary(
   const assigneeId = job.claimed_by ?? job.to_member ?? job.to_role ?? "未指派";
   const assigneeDisplay = memberDisplayMap.get(assigneeId) ?? assigneeId;
   const steps = job.steps ? safeJsonParseStringArray(job.steps) : [];
+  const nextTurn = computeNextTurn(job, memberDisplayMap);
 
   return {
     job_id: job.id,
@@ -332,6 +340,9 @@ function toCardSummary(
     board_color: boardColor,
     priority: job.priority,
     assignee_display: assigneeDisplay,
+    next_actor: nextTurn.next_actor,
+    next_actor_display: nextTurn.next_actor_display,
+    next_action: nextTurn.next_action,
     from_member: job.from_member,
     to_member: job.to_member,
     claimed_by: job.claimed_by,
@@ -990,7 +1001,7 @@ export async function buildMcpBoardSummary(
       ? input.project.trim()
       : null;
 
-  const [{ data: spaceNow }, openJobsRes] = await Promise.all([
+  const [{ data: spaceNow }, openJobsRes, membersRes] = await Promise.all([
     buildSpaceNowWithMeta(env, now),
     env.DB.prepare(
       `SELECT ${PUBLIC_JOB_COLUMNS} FROM jobs
@@ -998,7 +1009,16 @@ export async function buildMcpBoardSummary(
          AND reply_to IS NULL
        ORDER BY updated_at ASC`,
     ).all<PublicJobRow>(),
+    env.DB.prepare("SELECT id, display_name FROM members").all<{
+      id: string;
+      display_name: string;
+    }>(),
   ]);
+
+  const memberDisplayMap = new Map<string, string>();
+  for (const m of membersRes.results ?? []) {
+    memberDisplayMap.set(m.id, m.display_name || m.id);
+  }
 
   const alertByJob = new Map<string, string[]>();
   for (const alert of spaceNow.alerts.jobs) {
@@ -1010,6 +1030,7 @@ export async function buildMcpBoardSummary(
     const proj = job.project?.trim() || UNCLASSIFIED_PROJECT;
     if (projectFilter && proj !== projectFilter) continue;
     const stalledDays = Math.round((hoursBetween(job.updated_at, now) / 24) * 10) / 10;
+    const nextTurn = computeNextTurn(job, memberDisplayMap);
     const list = openByProject.get(proj) ?? [];
     list.push({
       job_id: job.id,
@@ -1017,6 +1038,9 @@ export async function buildMcpBoardSummary(
       status: job.status,
       priority: job.priority,
       assignee: job.claimed_by ?? job.to_member ?? job.to_role ?? "unassigned",
+      next_actor: nextTurn.next_actor,
+      next_actor_display: nextTurn.next_actor_display,
+      next_action: nextTurn.next_action,
       waiting_on: job.block_waiting_on ?? job.to_member ?? job.to_role ?? null,
       block_reason: job.block_reason,
       stalled_days: stalledDays,

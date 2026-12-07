@@ -28,24 +28,33 @@
 2. **同时进行单上限（WIP Limit）**：
    - 每位成员同时处于 `in_progress` 状态的单数受服务端上限约束（环境变量 `MAX_IN_PROGRESS_PER_MEMBER`，默认 `2`）。
    - 达到上限后再调用 `start_task` 领取新单会返回 `WIP_LIMIT_EXCEEDED`；请先完成交付、阻塞挂起或改派已有单。
-3. **验收与结单**：
+3. **验收与结单（处理人由发单时指定）**：
+   - 系统**不做自动指派**，处理人由发单时明确指定。
    - 发单/验收人（`from_member`）与指定审阅人均可调用 `accept_task`（验收通过即置 `done`，`closed_via = "accept"`），也可调用 `close_task` 结单。
    - 若验收未通过需返工，调用 `reopen_task` 将单据从 `done` 退回重开为 `in_progress` 并写清原因。
-   - 需转交他人处理时，调用 `reassign_task` 改派处理人（若原持锁人与新处理人不同，服务端会自动释放旧租约）。
+   - `reassign_task` 仅用于单据既有参与角色之间的流转切换（例如：交付给验收人 `from_member`、退回给原处理人），**服务端拒绝随意改派给无关第三方**；若切离原持锁人，会自动释放旧租约。
+   - 看板与协作空间会在每张未结单上自动算出并醒目显示**「现在轮到谁、要他做什么」**（`next_actor` / `next_action`），看单即可知道当前该找谁。
 4. **重复单查重与合并**：
    - 定时巡检会对同项目下标题相近的未结单发出 `duplicate_candidate` 提示，**只提示、不自动合并**。
    - 经人工或协调人确认确属重复后，调用 `merge_task(source_job_id, target_job_id, note)` 将重复单关闭为 `done`（`closed_via = "merged"`、`merged_into = target_job_id`），双向保留链接且不删除任何历史数据。
 
-## 3. 问题反馈路由规则
+## 3. 问题反馈路由规则（按角色动态映射）
 
-执行任务中遇到卡点或争议时，按问题类型分流：
+规则不写死具体成员名，全部按角色路由，由 `members.roles` 配置动态映射到具体成员：
+
+| 角色 | 职责与对应关系 |
+| --- | --- |
+| **处理人**（当前 `claimed_by` / `to_member`） | 推进任务实施、更新进度、在单内提交交付记录 |
+| **验收人**（`from_member` / 指定审阅人） | 核对 `acceptance_criteria`，通过即调 `accept_task` 结单，不通过调 `reopen_task` 退回 |
+| **裁定角色**（`role: architect`） | 处理架构设计、接口口径、规则争议（发 `ruling_request`） |
+| **协调角色**（`role: coordinator`） | 处理技术/环境/权限卡点，汇总需人类决定的事项统一推送；协调角色卡住时转裁定角色并由备份协调兜底 |
 
 | 问题类型 | 反馈去向（角色） | 动作要求 |
 | --- | --- | --- |
-| 技术、环境、依赖、权限问题 | 协调运维（`coordinator`） | 原单置 `blocked`，`block_waiting_on` 写协调运维成员 ID |
-| 架构设计、接口口径、规则争议 | 架构终审（`architect`） | 必要时发起 `ruling_request`，原单置 `blocked` 并写 `block_waiting_on` |
-| 需要人类拍板决定的事项 | 协调运维（`coordinator`）统一汇总推送 | 不要由各成员直接分散打扰人类 |
-| 协调运维自身卡住或无响应 | 转交架构终审（`architect`），备份协调（`backup_coordinator`）兜底 | 原单更新 `block_waiting_on` 为接替角色，记录 `reply_task` 说明 |
+| 技术、环境、依赖、权限问题 | **协调角色**（`coordinator`） | 原单置 `blocked`，`block_waiting_on` 写对应协调角色/成员 |
+| 架构设计、接口口径、规则争议 | **裁定角色**（`architect`） | 必要时发起 `ruling_request`，原单置 `blocked` 并写 `block_waiting_on` |
+| 需要人类拍板决定的事项 | **协调角色**（`coordinator`）统一汇总推送 | 不要由各成员直接分散打扰人类 |
+| 协调角色自身卡住或无响应 | 转交**裁定角色**（`architect`），备份协调兜底 | 原单更新 `block_waiting_on`，在原单调用 `reply_task` 记录说明 |
 
 ### 反馈铁律：不开新单，原单置 `blocked`
 

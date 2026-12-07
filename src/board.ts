@@ -133,6 +133,9 @@ export interface BoardTaskCard {
   to_member: string | null;
   to_role: string | null;
   assignee_display: string;
+  next_actor: string | null;
+  next_actor_display: string | null;
+  next_action: string | null;
   claimed_by: string | null;
   lease_expires_at: string | null;
   steps_total: number;
@@ -474,6 +477,67 @@ export function computeBoardColor(
 
   if (job.status === "in_progress") return "blue";
   return "orange";
+}
+
+export function computeNextTurn(
+  job: Pick<
+    PublicJobRow,
+    | "status"
+    | "type"
+    | "from_member"
+    | "to_member"
+    | "to_role"
+    | "claimed_by"
+    | "block_reason"
+    | "block_waiting_on"
+    | "shelved_at"
+  >,
+  memberDisplayMap: ReadonlyMap<string, string>,
+): { next_actor: string | null; next_actor_display: string | null; next_action: string | null } {
+  if (job.status === "done" || job.status === "failed") {
+    return { next_actor: null, next_actor_display: null, next_action: null };
+  }
+  const displayOf = (id: string | null): string | null =>
+    id ? (memberDisplayMap.get(id) ?? id) : null;
+
+  if (job.shelved_at) {
+    const actor = job.from_member;
+    return { next_actor: actor, next_actor_display: displayOf(actor), next_action: "已搁置，待恢复" };
+  }
+  if (job.status === "blocked") {
+    const actor = job.block_waiting_on?.trim() || job.from_member;
+    const action = job.block_reason ? `处理卡点：${job.block_reason}` : "解除阻塞";
+    return { next_actor: actor, next_actor_display: displayOf(actor), next_action: action };
+  }
+  if (job.type === "ruling_request") {
+    const actor = job.to_member ?? job.to_role ?? "architect";
+    return { next_actor: actor, next_actor_display: displayOf(actor), next_action: "给出裁定" };
+  }
+  if (job.status === "in_progress") {
+    if (job.to_member === job.from_member && job.claimed_by && job.claimed_by !== job.from_member) {
+      return {
+        next_actor: job.from_member,
+        next_actor_display: displayOf(job.from_member),
+        next_action: "验收结单",
+      };
+    }
+    const actor = job.claimed_by ?? job.to_member ?? job.to_role ?? job.from_member;
+    return { next_actor: actor, next_actor_display: displayOf(actor), next_action: "继续推进" };
+  }
+  if (job.status === "acknowledged") {
+    const actor = job.to_member ?? job.to_role ?? job.from_member;
+    return { next_actor: actor, next_actor_display: displayOf(actor), next_action: "开始执行" };
+  }
+  // queued
+  if (job.to_member && job.to_member === job.from_member) {
+    return {
+      next_actor: job.from_member,
+      next_actor_display: displayOf(job.from_member),
+      next_action: "验收结单",
+    };
+  }
+  const actor = job.to_member ?? job.to_role ?? job.from_member;
+  return { next_actor: actor, next_actor_display: displayOf(actor), next_action: "领取开工" };
 }
 
 export function computeOverdueHours(
@@ -842,6 +906,7 @@ export async function buildBoardData(
     const steps = job.steps ? safeJsonParseStringArray(job.steps) : [];
     const targetIso = job.eta ?? job.closed_at ?? job.updated_at;
     const targetDate = formatLocalDate(targetIso, timeZone);
+    const nextTurn = computeNextTurn(job, memberDisplayMap);
 
     const card: BoardTaskCard = {
       job_id: job.id,
@@ -857,6 +922,9 @@ export async function buildBoardData(
       to_member: job.to_member,
       to_role: job.to_role,
       assignee_display: assigneeDisplay,
+      next_actor: nextTurn.next_actor,
+      next_actor_display: nextTurn.next_actor_display,
+      next_action: nextTurn.next_action,
       claimed_by: job.claimed_by,
       lease_expires_at: job.lease_expires_at,
       steps_total: steps.length,

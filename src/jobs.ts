@@ -1641,6 +1641,27 @@ export async function reassignTask(
     );
   }
 
+  // Only allow switching among already-defined roles/participants on this ticket
+  // (e.g. handoff to verifier from_member, return to assignee/holder, or switching to job's to_role).
+  if (toMember !== null) {
+    const existingEvents = await getJobEvents(db, job.id);
+    const allowedMembers = new Set<string>([job.from_member]);
+    if (job.to_member) allowedMembers.add(job.to_member);
+    if (job.claimed_by) allowedMembers.add(job.claimed_by);
+    for (const ev of existingEvents) {
+      if (ev.actor) allowedMembers.add(ev.actor);
+      if (ev.to_member) allowedMembers.add(ev.to_member);
+    }
+    if (!allowedMembers.has(toMember)) {
+      throw new HubError(
+        "FORBIDDEN",
+        `reassign_task only allows switching among roles/participants already on job '${job.id}' (cannot arbitrarily reassign to '${toMember}')`,
+        403,
+        { job_id: job.id, requested_to_member: toMember, allowed_members: [...allowedMembers] },
+      );
+    }
+  }
+
   const now = nowIso();
   const shouldReleaseLease =
     job.claimed_by !== null && (toMember === null || toMember !== job.claimed_by);

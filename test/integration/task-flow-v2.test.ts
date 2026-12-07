@@ -241,6 +241,7 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     expect((delivery.data.events as Array<{ event_type: string }>).length).toBe(1);
 
     // Verify Space task detail exposes job_events metadata WITHOUT leaking CANARY_EVENT_BODY
+    // and computes next_actor/next_action ("轮到 阿栈：验收结单")
     const spaceDetailRes = await fetch(`${BASE_URL}/api/space/task/${id1}`, {
       headers: { Authorization: `Bearer ${TOKENS.viewer}` },
     });
@@ -250,6 +251,8 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     const spaceDetail = JSON.parse(spaceDetailText) as SpaceTaskDetailResponse;
     expect(spaceDetail.job_events).toHaveLength(1);
     expect(spaceDetail.job_events[0]?.event_type).toBe("delivery");
+    expect(spaceDetail.task.next_actor).toBe("azhan");
+    expect(spaceDetail.task.next_action).toBe("验收结单");
 
     // 5. Verifier (from_member azhan) accepts id1 -> immediately done (closed_via=accept), freeing WIP slot
     const accepted = await mcpCall(BASE_URL, TOKENS.lead, "accept_task", {
@@ -270,7 +273,7 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     const openIds = (afterAccept.data as unknown as Array<{ job_id: string }>).map((j) => j.job_id);
     expect(openIds).not.toContain(id1);
 
-    // 6. Reopen (done -> in_progress) and Reassign (releases old lease -> queued)
+    // 6. Reopen (done -> in_progress) and Reassign (rejects arbitrary third party, allows handoff among ticket roles)
     const reopened = await mcpCall(BASE_URL, TOKENS.lead, "reopen_task", {
       job_id: id1,
       reason: "补一例边界测试",
@@ -280,13 +283,23 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     expect(reopened.data.status).toBe("in_progress");
     expect(reopened.data.closed_at).toBeNull();
 
-    const reassigned = await mcpCall(BASE_URL, TOKENS.lead, "reassign_task", {
+    // Arbitrary reassignment to unrelated member qinghe must be rejected (403 FORBIDDEN)
+    const badReassign = await mcpCall(BASE_URL, TOKENS.lead, "reassign_task", {
       job_id: id1,
       to_member: "qinghe",
-      reason: "转交青禾跟进",
+      reason: "禁止随意改派给无关成员",
+    });
+    expect(badReassign.ok).toBe(false);
+    expect(badReassign.data.error).toBe("FORBIDDEN");
+
+    // Switching back to ticket's established verifier (azhan = from_member) succeeds and releases xiaoman's lease
+    const reassigned = await mcpCall(BASE_URL, TOKENS.lead, "reassign_task", {
+      job_id: id1,
+      to_member: "azhan",
+      reason: "交由验收人复核",
     });
     expect(reassigned.ok).toBe(true);
-    expect(reassigned.data.to_member).toBe("qinghe");
+    expect(reassigned.data.to_member).toBe("azhan");
     expect(reassigned.data.status).toBe("queued");
     expect(reassigned.data.claimed_by).toBeNull();
 
@@ -331,6 +344,7 @@ describe("agent-collab-hub task flow v2 (migration 0006, single-ticket, WIP limi
     const chaoxi = summary.projects.find((p) => p.project === "潮汐")!;
     expect(chaoxi.open_count).toBe(2);
     expect(chaoxi.open_tasks.every((t) => typeof t.stalled_days === "number")).toBe(true);
+    expect(chaoxi.open_tasks.every((t) => Boolean(t.next_actor && t.next_action))).toBe(true);
 
     // Merge dupId into targetId -> dupId closed (closed_via=merged, merged_into=targetId), targetId still open with merged_from event
     const merged = await mcpCall(BASE_URL, TOKENS.lead, "merge_task", {
