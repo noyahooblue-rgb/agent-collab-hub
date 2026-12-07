@@ -42,6 +42,7 @@ export const PUBLIC_JOB_COLUMNS = [
   "block_reason",
   "block_waiting_on",
   "shelved_at",
+  "merged_into",
   "closed_at",
   "closed_by",
   "closed_via",
@@ -71,6 +72,7 @@ export interface PublicJobRow {
   block_reason: string | null;
   block_waiting_on: string | null;
   shelved_at: string | null;
+  merged_into?: string | null;
   closed_at: string | null;
   closed_by: string | null;
   closed_via: string | null;
@@ -142,6 +144,7 @@ export interface BoardTaskCard {
   block_reason: string | null;
   block_waiting_on: string | null;
   shelved_at: string | null;
+  merged_into?: string | null;
   created_at: string;
   updated_at: string;
   alerts: MergedJobAlert | null;
@@ -224,6 +227,7 @@ const ALERT_SEVERITY_ORDER: readonly PatrolCategory[] = [
   "delivery_failing",
   "awaiting_approval",
   "queue_held",
+  "duplicate_candidate",
 ];
 
 export const UNCLASSIFIED_PROJECT = "其他";
@@ -301,13 +305,19 @@ export function mergeActivePatrolAlerts(activeRows: readonly PatrolStateRow[]): 
   for (const row of activeRows) {
     if (row.state !== "active") continue;
 
-    if (row.entity_key === "webhook:outbound" || row.entity_key === "queue:delivery_failures") {
+    if (
+      row.entity_key === "webhook:outbound" ||
+      row.entity_key === "queue:delivery_failures" ||
+      row.entity_key.startsWith("dup:")
+    ) {
       system.push({
         entity_key: row.entity_key,
         category: row.category,
         strategy_bucket: categoryToStrategyBucket(row.category),
         priority: row.priority,
-        summary: sanitizeSystemAlertSummary(row.entity_key, row.summary),
+        summary: row.entity_key.startsWith("dup:")
+          ? row.summary
+          : sanitizeSystemAlertSummary(row.entity_key, row.summary),
         first_detected_at: row.first_detected_at,
         last_seen_at: row.last_seen_at,
       });
@@ -858,6 +868,7 @@ export async function buildBoardData(
       block_reason: job.block_reason,
       block_waiting_on: job.block_waiting_on,
       shelved_at: job.shelved_at ?? null,
+      merged_into: job.merged_into ?? null,
       created_at: job.created_at,
       updated_at: job.updated_at,
       alerts: mergedAlert,

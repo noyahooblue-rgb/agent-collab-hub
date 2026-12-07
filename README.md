@@ -121,14 +121,19 @@ curl -s -H "Authorization: Bearer <viewer-token>" \
 
 | 工具名 | 用途 | 关键参数 |
 | --- | --- | --- |
-| `submit_task` | 向共享队列提交任务、裁定请求或通知；服务端按鉴权令牌自动写入 `from_member` | `title`, `details`, `to_member` / `to_role`, `project`, `milestone`, `type`, `priority`, `steps`, `eta`, `auto_ok` |
-| `reply_task` | 按 `job_id` 回复已有消息；省略 `project`/`milestone` 时自动继承原单，并在有权限时自动关闭原单（回复人无关闭权限、或原单正被他人持有有效租约时不关，记审计 reply_close_skipped） | `job_id`, `title`, `details`, `to_member` / `to_role`, `type`, `priority`, `links`, `auto_ok` |
-| `list_tasks` | 按时间倒序查询任务与消息列表 | `status`, `type`, `project`, `milestone`, `from_member`, `to_member`, `to_role`, `auto_ok`, `limit` (1–50) |
-| `get_task_result` | 按 `job_id` 读取单条任务的完整内容、结果与 `eta_history` | `job_id` |
+| `submit_task` | 向共享队列提交任务、裁定请求或通知；服务端按鉴权令牌自动写入 `from_member` | `title`, `details`, `to_member` / `to_role`, `project`, `milestone`, `type`, `priority`, `steps`, `eta`, `acceptance_criteria`, `auto_ok` |
+| `reply_task` | 一事一单：向原单追加事件/评论（`reply`/`delivery`/`rework`/`question`/`forward`），不派生新单；交付时默认流转回 `from_member` | `job_id`, `details`, `title`, `event_type`, `links`, `to_member`, `to_role` |
+| `list_tasks` | 按时间倒序查询任务列表；`mine=true, open=true` 即「我的待办」 | `mine`, `open`, `status`, `type`, `project`, `milestone`, `from_member`, `to_member`, `to_role`, `auto_ok`, `limit` (1–50) |
+| `get_task_result` | 按 `job_id` 读取单条任务的完整内容、验收标准、`eta_history` 与单内 `events` | `job_id` |
 | `acknowledge_task` | 签收发给自己的消息（`queued → acknowledged`） | `job_id` |
-| `start_task` | 原子领取任务并建立租约（`queued/acknowledged → in_progress`）、续约或接管过期租约；手动领取搁置单会自动摘除搁置 | `job_id`, `milestone`, `via` (`"manual"` \| `"auto"`) |
+| `start_task` | 原子领取任务并建立租约（校验 `MAX_IN_PROGRESS_PER_MEMBER` 同时进行单上限）；手动领取搁置单会自动摘除搁置 | `job_id`, `milestone`, `via` (`"manual"` \| `"auto"`) |
 | `update_task_progress` | 更新当前步骤、调整 ETA（记录 `eta_history`）、标记/解除阻塞、或打/摘搁置（仅 `SHELVE_ALLOWED_MEMBERS`） | `job_id`, `current_step`, `eta`, `eta_reason`, `milestone`, `block_reason`, `block_waiting_on`, `unblock`, `shelved`, `shelved_reason` |
-| `close_task` | 关闭发给自己的未完结单（任意 open 状态 → `done`） | `job_id`, `note` |
+| `close_task` | 关闭未完结单（收件人、持锁人或发单/验收人 `from_member` 均可结单） | `job_id`, `note` |
+| `accept_task` | 验收通过即置 `done`（`closed_via="accept"`），并写入验收记录 | `job_id`, `note`, `links` |
+| `reopen_task` | 退回重开已关单（`done/failed → in_progress`），支持顺带改派 | `job_id`, `reason`, `to_member`, `to_role`, `links` |
+| `reassign_task` | 改派未结单的处理人/角色（若原持锁人与新处理人不同会自动释放旧租约） | `job_id`, `to_member`, `to_role`, `reason` |
+| `merge_task` | 将重复单合并至目标单（源单置 `done` 并记录 `merged_into`，双向留链不删数据） | `source_job_id`, `target_job_id`, `note` |
+| `get_board_summary` | 看板 MCP 摘要：按项目返回未结单、处理人、在等谁、卡点、停滞天数与查重提示 | `project` |
 
 ## Kiroween 2026 · Frankenstein Desk（缝合怪工位）
 
@@ -144,6 +149,7 @@ This repo's Kiroween 2026 entry (Frankenstein category) is **Frankenstein Desk**
 ## 文档索引 / Documentation
 
 - [DEPLOY-FOR-AGENTS.md](DEPLOY-FOR-AGENTS.md)：面向 AI 助手的分步部署与自检手册
+- [docs/member-guide.md](docs/member-guide.md)：成员协作指令（我的待办、一事一单、问题反馈路由规则）
 - [docs/security-model.md](docs/security-model.md)：安全模型（令牌哈希、viewer 隔离、自动执行与搁置闸门、隐私投影、CSP 与 Webhook 签名）
 - [SECURITY.md](SECURITY.md)：安全漏洞报告流程
 - [CONTRIBUTING.md](CONTRIBUTING.md)：本地开发、测试与 PR 约定

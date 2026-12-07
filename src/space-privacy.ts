@@ -25,6 +25,13 @@ const ALLOWED_AUDIT_PAYLOAD_KEYS = new Set<string>([
   "reply_to",
   "closed_via",
   "auto_ok",
+  "merged_into",
+  "source_job_id",
+  "target_job_id",
+  "event_type",
+  "to_member",
+  "to_role",
+  "previous_to_member",
 ]);
 
 const ALLOWED_AUDIT_REASON_ENUMS = new Set<string>([
@@ -43,6 +50,11 @@ const ALLOWED_AUDIT_REASON_ENUMS = new Set<string>([
   "permission_denied",
   "shelved",
   "manual_claim",
+  "merged",
+  "reopen",
+  "reassign",
+  "accept",
+  "duplicate_candidate",
 ]);
 
 export function safeParseJsonObject(raw: string): Record<string, unknown> {

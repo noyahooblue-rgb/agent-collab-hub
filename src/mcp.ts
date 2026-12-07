@@ -1,14 +1,27 @@
 import {
+  acceptTask,
   acknowledgeTask,
   closeTask,
   getTaskResult,
   listTasks,
+  mergeTask,
+  reassignTask,
+  reopenTask,
   replyTask,
   startTask,
   submitTask,
   updateTaskProgress,
 } from "./jobs.ts";
-import { HubError, JOB_PRIORITIES, JOB_STATUSES, JOB_TYPES, type Env, type Member } from "./types.ts";
+import { buildMcpBoardSummary } from "./space.ts";
+import {
+  HubError,
+  JOB_EVENT_TYPES,
+  JOB_PRIORITIES,
+  JOB_STATUSES,
+  JOB_TYPES,
+  type Env,
+  type Member,
+} from "./types.ts";
 
 interface JsonRpcRequest {
   jsonrpc: string;
@@ -45,6 +58,7 @@ export const MCP_TOOLS = [
         steps: { type: "array", items: { type: "string", minLength: 1 } },
         current_step: { type: "integer", minimum: 0 },
         eta: { type: "string" },
+        acceptance_criteria: { type: "string" },
         reply_to: { type: "string" },
       },
       required: ["title", "details"],
@@ -53,36 +67,31 @@ export const MCP_TOOLS = [
   {
     name: "reply_task",
     description:
-      "Reply to an existing message by job_id. Inherits project/milestone if omitted and automatically closes the original message.",
+      "Append an in-ticket event/comment (reply, delivery, rework, question, forward) to an existing job without spawning a new job row.",
     inputSchema: {
       type: "object",
       properties: {
         job_id: { type: "string", minLength: 1 },
-        title: { type: "string", minLength: 1 },
+        title: { type: "string" },
         details: { type: "string", minLength: 1 },
+        event_type: { type: "string", enum: [...JOB_EVENT_TYPES] },
+        type: { type: "string", enum: [...JOB_EVENT_TYPES] },
         links: { type: "array", items: { type: "string" } },
-        project: { type: "string" },
-        milestone: { type: "string" },
         to_member: { type: "string" },
         to_role: { type: "string" },
-        type: { type: "string", enum: [...JOB_TYPES] },
-        priority: { type: "string", enum: [...JOB_PRIORITIES] },
-        auto_ok: {
-          description:
-            "Server-enforced auto-execution flag (boolean or 0/1). Only members listed in AUTO_OK_MEMBERS may set; fails closed (403) when unset or unauthorized.",
-          type: ["boolean", "integer"],
-        },
-        steps: { type: "array", items: { type: "string", minLength: 1 } },
       },
-      required: ["job_id", "title", "details"],
+      required: ["job_id", "details"],
     },
   },
   {
     name: "list_tasks",
-    description: "List tasks/messages newest first with optional filters.",
+    description:
+      "List tasks/messages newest first with optional filters. Use mine=true and open=true to fetch your active todo list.",
     inputSchema: {
       type: "object",
       properties: {
+        mine: { type: "boolean" },
+        open: { type: "boolean" },
         status: { type: "string", enum: [...JOB_STATUSES] },
         type: { type: "string", enum: [...JOB_TYPES] },
         project: { type: "string" },
@@ -166,7 +175,7 @@ export const MCP_TOOLS = [
   },
   {
     name: "close_task",
-    description: "Close a task addressed to you (any open status -> done).",
+    description: "Close an open task (addressed recipient, active lease holder, or submitter/from_member -> done).",
     inputSchema: {
       type: "object",
       properties: {
@@ -174,6 +183,71 @@ export const MCP_TOOLS = [
         note: { type: "string" },
       },
       required: ["job_id"],
+    },
+  },
+  {
+    name: "accept_task",
+    description: "Accept and immediately close an open task as done (verifier/from_member or addressed reviewer).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "string", minLength: 1 },
+        note: { type: "string" },
+        links: { type: "array", items: { type: "string" } },
+      },
+      required: ["job_id"],
+    },
+  },
+  {
+    name: "reopen_task",
+    description: "Reopen a closed task (done/failed -> in_progress) with a reason and optional reassignment.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "string", minLength: 1 },
+        reason: { type: "string", minLength: 1 },
+        to_member: { type: "string" },
+        to_role: { type: "string" },
+        links: { type: "array", items: { type: "string" } },
+      },
+      required: ["job_id", "reason"],
+    },
+  },
+  {
+    name: "reassign_task",
+    description: "Reassign an open task to another member or role (releases active lease if reassigned away from holder).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        job_id: { type: "string", minLength: 1 },
+        to_member: { type: "string" },
+        to_role: { type: "string" },
+        reason: { type: "string" },
+      },
+      required: ["job_id"],
+    },
+  },
+  {
+    name: "merge_task",
+    description: "Merge a duplicate open task into a target task (closes source as done with merged_into link; preserves all data).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source_job_id: { type: "string", minLength: 1 },
+        target_job_id: { type: "string", minLength: 1 },
+        note: { type: "string" },
+      },
+      required: ["source_job_id", "target_job_id"],
+    },
+  },
+  {
+    name: "get_board_summary",
+    description: "Read per-project board overview (open tasks, assignee, waiting_on, blockers, stalled_days, and duplicate alerts).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        project: { type: "string" },
+      },
     },
   },
 ] as const;
@@ -218,7 +292,7 @@ async function dispatchTool(
     case "reply_task":
       return replyTask(env.DB, env, actor, args);
     case "list_tasks":
-      return listTasks(env.DB, args);
+      return listTasks(env.DB, actor, args);
     case "get_task_result":
       return getTaskResult(env.DB, args);
     case "acknowledge_task":
@@ -229,6 +303,16 @@ async function dispatchTool(
       return updateTaskProgress(env.DB, env, actor, args);
     case "close_task":
       return closeTask(env.DB, actor, args);
+    case "accept_task":
+      return acceptTask(env.DB, actor, args);
+    case "reopen_task":
+      return reopenTask(env.DB, env, actor, args);
+    case "reassign_task":
+      return reassignTask(env.DB, actor, args);
+    case "merge_task":
+      return mergeTask(env.DB, actor, args);
+    case "get_board_summary":
+      return buildMcpBoardSummary(env, args);
     default:
       throw new HubError("NOT_FOUND", `Unknown tool '${toolName}'`, 404);
   }

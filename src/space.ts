@@ -159,11 +159,22 @@ export interface SpacePublicEtaEntry {
   changed_by: string;
 }
 
+export interface SpacePublicJobEvent {
+  id: number;
+  actor: string;
+  event_type: string;
+  title: string | null;
+  to_member: string | null;
+  to_role: string | null;
+  created_at: string;
+}
+
 export interface SpaceTaskDetail extends SpaceCardSummary {
   to_role: string | null;
   claimed_at: string | null;
   lease_expires_at: string | null;
   steps: string[];
+  merged_into: string | null;
   closed_at: string | null;
   closed_by: string | null;
   closed_via: string | null;
@@ -177,8 +188,44 @@ export interface SpaceTaskDetailResponse {
   timezone: string;
   task: SpaceTaskDetail;
   thread: SpaceThreadNode[];
+  job_events: SpacePublicJobEvent[];
   events: BoardTimelineEvent[];
   eta_history: SpacePublicEtaEntry[];
+}
+
+export interface McpBoardOpenTask {
+  job_id: string;
+  title: string;
+  status: JobStatus;
+  priority: JobPriority;
+  assignee: string;
+  waiting_on: string | null;
+  block_reason: string | null;
+  stalled_days: number;
+  shelved: boolean;
+  alerts: string[];
+}
+
+export interface McpBoardProjectSummary {
+  project: string;
+  current_milestone: string | null;
+  progress: { done: number; total: number };
+  next_delivery_date: string | null;
+  has_waiting_on_owner: boolean;
+  open_count: number;
+  open_tasks: McpBoardOpenTask[];
+}
+
+export interface McpBoardSummaryResponse {
+  generated_at: string;
+  timezone: string;
+  today: string;
+  waiting_on_owner_count: number;
+  alerts_count: number;
+  shelved_count: number;
+  system: SpaceNowResponse["system"];
+  duplicate_alerts: SystemPatrolAlert[];
+  projects: McpBoardProjectSummary[];
 }
 
 interface MemberPublicRow {
@@ -785,7 +832,7 @@ export async function buildSpaceTaskDetail(
     throw new HubError("NOT_FOUND", `Task '${cleanId}' not found`, 404);
   }
 
-  const [membersRes, patrolRes, threadRes, auditRes, etaRes] = await Promise.all([
+  const [membersRes, patrolRes, threadRes, jobEventsRes, auditRes, etaRes] = await Promise.all([
     env.DB.prepare("SELECT id, display_name FROM members").all<{
       id: string;
       display_name: string;
@@ -829,6 +876,14 @@ export async function buildSpaceTaskDetail(
       .bind(cleanId)
       .all<ThreadSqlRow>(),
     env.DB.prepare(
+      `SELECT id, actor, event_type, title, to_member, to_role, created_at
+       FROM job_events
+       WHERE job_id = ?
+       ORDER BY created_at ASC, id ASC`,
+    )
+      .bind(cleanId)
+      .all<SpacePublicJobEvent>(),
+    env.DB.prepare(
       `SELECT actor, action, payload, at
        FROM audit_events
        WHERE job_id = ?
@@ -870,6 +925,7 @@ export async function buildSpaceTaskDetail(
     claimed_at: jobRow.claimed_at,
     lease_expires_at: jobRow.lease_expires_at,
     steps,
+    merged_into: jobRow.merged_into ?? null,
     closed_at: jobRow.closed_at,
     closed_by: jobRow.closed_by,
     closed_via: jobRow.closed_via,
@@ -887,6 +943,16 @@ export async function buildSpaceTaskDetail(
     status: row.status,
     created_at: row.created_at,
     depth: row.depth,
+  }));
+
+  const jobEvents: SpacePublicJobEvent[] = (jobEventsRes.results ?? []).map((row) => ({
+    id: row.id,
+    actor: row.actor,
+    event_type: row.event_type,
+    title: row.title,
+    to_member: row.to_member,
+    to_role: row.to_role,
+    created_at: row.created_at,
   }));
 
   const events: BoardTimelineEvent[] = (auditRes.results ?? []).map((row) => ({
@@ -908,7 +974,89 @@ export async function buildSpaceTaskDetail(
     timezone: patrolConfig.timeZone,
     task,
     thread,
+    job_events: jobEvents,
     events,
     eta_history: etaHistory,
+  };
+}
+
+export async function buildMcpBoardSummary(
+  env: Env,
+  input: Record<string, unknown> = {},
+  now: string = nowIso(),
+): Promise<McpBoardSummaryResponse> {
+  const projectFilter =
+    typeof input.project === "string" && input.project.trim().length > 0
+      ? input.project.trim()
+      : null;
+
+  const [{ data: spaceNow }, openJobsRes] = await Promise.all([
+    buildSpaceNowWithMeta(env, now),
+    env.DB.prepare(
+      `SELECT ${PUBLIC_JOB_COLUMNS} FROM jobs
+       WHERE status NOT IN ('done', 'failed')
+         AND reply_to IS NULL
+       ORDER BY updated_at ASC`,
+    ).all<PublicJobRow>(),
+  ]);
+
+  const alertByJob = new Map<string, string[]>();
+  for (const alert of spaceNow.alerts.jobs) {
+    alertByJob.set(alert.job_id, alert.categories);
+  }
+
+  const openByProject = new Map<string, McpBoardOpenTask[]>();
+  for (const job of openJobsRes.results ?? []) {
+    const proj = job.project?.trim() || UNCLASSIFIED_PROJECT;
+    if (projectFilter && proj !== projectFilter) continue;
+    const stalledDays = Math.round((hoursBetween(job.updated_at, now) / 24) * 10) / 10;
+    const list = openByProject.get(proj) ?? [];
+    list.push({
+      job_id: job.id,
+      title: job.title,
+      status: job.status,
+      priority: job.priority,
+      assignee: job.claimed_by ?? job.to_member ?? job.to_role ?? "unassigned",
+      waiting_on: job.block_waiting_on ?? job.to_member ?? job.to_role ?? null,
+      block_reason: job.block_reason,
+      stalled_days: stalledDays,
+      shelved: Boolean(job.shelved_at),
+      alerts: alertByJob.get(job.id) ?? [],
+    });
+    openByProject.set(proj, list);
+  }
+
+  const projectSnapMap = new Map<string, SpaceProjectSnapshot>();
+  for (const p of spaceNow.projects) {
+    projectSnapMap.set(p.name, p);
+  }
+
+  const projectNames = new Set<string>([...projectSnapMap.keys(), ...openByProject.keys()]);
+  const projects: McpBoardProjectSummary[] = [];
+  for (const name of [...projectNames].sort()) {
+    if (projectFilter && name !== projectFilter) continue;
+    const snap = projectSnapMap.get(name);
+    const openTasks = openByProject.get(name) ?? [];
+    projects.push({
+      project: name,
+      current_milestone: snap?.current_milestone ?? null,
+      progress: snap?.progress ?? { done: 0, total: openTasks.length },
+      next_delivery_date: snap?.next_delivery_date ?? null,
+      has_waiting_on_owner: snap?.has_waiting_on_owner ?? false,
+      open_count: openTasks.length,
+      open_tasks: openTasks,
+    });
+  }
+
+  return {
+    generated_at: spaceNow.generated_at,
+    timezone: spaceNow.timezone,
+    today: spaceNow.today,
+    waiting_on_owner_count: spaceNow.waiting_on_owner.length,
+    alerts_count: spaceNow.alerts.jobs.length + spaceNow.alerts.system.length,
+    shelved_count: spaceNow.shelved_count,
+    system: spaceNow.system,
+    duplicate_alerts: spaceNow.alerts.system.filter((a) => a.category === "duplicate_candidate"),
+    projects,
   };
 }

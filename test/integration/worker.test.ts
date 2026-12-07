@@ -231,14 +231,19 @@ describe("agent-collab-hub slice 1 (wrangler dev + D1)", () => {
     expect(pathOk.httpStatus).toBe(200);
     expect((pathOk.raw.result as { member: { id: string } }).member.id).toBe("azhan");
 
-    // tools/list exposes all 8 member tools
+    // tools/list exposes all 13 member tools
     const toolsRes = await mcpRequest("tools/list", {}, { bearerToken: TOKENS.azhan });
     const tools = (toolsRes.raw.result as { tools: Array<{ name: string }> }).tools;
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "accept_task",
       "acknowledge_task",
       "close_task",
+      "get_board_summary",
       "get_task_result",
       "list_tasks",
+      "merge_task",
+      "reassign_task",
+      "reopen_task",
       "reply_task",
       "start_task",
       "submit_task",
@@ -450,12 +455,11 @@ describe("agent-collab-hub slice 1 (wrangler dev + D1)", () => {
 
     const nonHolderReply = await callTool(
       "reply_task",
-      { job_id: jobId, title: "非持有人回复（原单有活动租约）", details: "回复照常创建，但不应关闭原单" },
+      { job_id: jobId, title: "非持有人回复（原单有活动租约）", details: "单内追加回复，不应关闭原单" },
       TOKENS.xiaoman,
     );
     expect(nonHolderReply.isError).toBe(false);
-    expect(nonHolderReply.payload?.reply_to).toBe(jobId);
-    const nonHolderReplyId = String(nonHolderReply.payload?.job_id);
+    expect(nonHolderReply.payload?.job_id).toBe(jobId);
 
     const nonHolderSubmitReply = await callTool(
       "submit_task",
@@ -483,13 +487,8 @@ describe("agent-collab-hub slice 1 (wrangler dev + D1)", () => {
       (JSON.parse(leaseSkipAuditRaw) as Array<{
         results: Array<{ actor: string; action: string; payload: string }>;
       }>)[0]?.results ?? [];
-    expect(leaseSkipAuditRows.length).toBe(2);
+    expect(leaseSkipAuditRows.length).toBe(1);
     expect(JSON.parse(leaseSkipAuditRows[0]!.payload)).toMatchObject({
-      reply_job_id: nonHolderReplyId,
-      reason: "lease_held_by_other",
-      claimed_by: "azhan",
-    });
-    expect(JSON.parse(leaseSkipAuditRows[1]!.payload)).toMatchObject({
       reply_job_id: nonHolderSubmitReplyId,
       reason: "lease_held_by_other",
       claimed_by: "azhan",
@@ -542,33 +541,23 @@ describe("agent-collab-hub slice 1 (wrangler dev + D1)", () => {
     expect(holderUnblock.payload?.claimed_by).toBe("azhan");
     expect(holderUnblock.payload?.claimed_at).toBe(azhanClaimedAt);
 
-    // Fix C: unauthorized member (zhixia is neither recipient nor holder) replies -> reply created, parent NOT closed, audit records reason=reply_without_close_permission
-    const unauthReply = await callTool(
+    // Single-ticket reply_task appends an in-ticket event without closing the task
+    const zhixiaComment = await callTool(
       "reply_task",
       {
         job_id: jobId,
-        title: "旁观成员补充说明",
-        details: "无关闭权限，仅附加回复，不应关闭原单",
+        title: "发单人补充说明",
+        details: "单内追加说明，不关闭原单",
+        event_type: "comment",
       },
       TOKENS.zhixia,
     );
-    expect(unauthReply.isError).toBe(false);
-    expect(unauthReply.payload?.reply_to).toBe(jobId);
+    expect(zhixiaComment.isError).toBe(false);
+    expect(zhixiaComment.payload?.job_id).toBe(jobId);
 
-    const parentAfterUnauthReply = await callTool("get_task_result", { job_id: jobId }, TOKENS.azhan);
-    expect(parentAfterUnauthReply.payload?.status).toBe("in_progress");
-    expect(parentAfterUnauthReply.payload?.closed_via).toBeNull();
-
-    const skipAuditRaw = d1Exec(
-      `SELECT action, payload FROM audit_events WHERE job_id = '${jobId}' AND action = 'reply_close_skipped' AND actor = 'zhixia';`,
-    );
-    const skipAuditRows =
-      (JSON.parse(skipAuditRaw) as Array<{ results: Array<{ action: string; payload: string }> }>)[0]
-        ?.results ?? [];
-    expect(skipAuditRows.length).toBe(1);
-    expect(JSON.parse(skipAuditRows[0]!.payload)).toMatchObject({
-      reason: "reply_without_close_permission",
-    });
+    const parentAfterComment = await callTool("get_task_result", { job_id: jobId }, TOKENS.azhan);
+    expect(parentAfterComment.payload?.status).toBe("in_progress");
+    expect(parentAfterComment.payload?.closed_via).toBeNull();
 
     // Slice 2 Item 2: blocked task with EXPIRED lease can be taken over via start_task, refreshing claimed_at, lease_expires_at, and clearing block fields
     const reblock = await callTool(
@@ -594,13 +583,16 @@ describe("agent-collab-hub slice 1 (wrangler dev + D1)", () => {
     expect(blockedTakeover.payload?.block_reason).toBeNull();
     expect(blockedTakeover.payload?.block_waiting_on).toBeNull();
 
-    // New holder xiaoman can reply and auto-close the task
+    // New holder xiaoman delivers in-ticket and closes the task
     const holderReply = await callTool(
       "reply_task",
-      { job_id: jobId, title: "新持有人正式交付", details: "接管后的持有人回复应自动关闭原单" },
+      { job_id: jobId, title: "新持有人正式交付", details: "接管后的持有人在原单提交交付记录", event_type: "delivery" },
       TOKENS.xiaoman,
     );
     expect(holderReply.isError).toBe(false);
+    expect(holderReply.payload?.job_id).toBe(jobId);
+    const holderClose = await callTool("close_task", { job_id: jobId, note: "交付完成" }, TOKENS.xiaoman);
+    expect(holderClose.isError).toBe(false);
     const parentAfterHolderReply = await callTool("get_task_result", { job_id: jobId }, TOKENS.xiaoman);
     expect(parentAfterHolderReply.payload?.status).toBe("done");
     expect(parentAfterHolderReply.payload?.closed_by).toBe("xiaoman");
@@ -688,39 +680,37 @@ describe("agent-collab-hub slice 1 (wrangler dev + D1)", () => {
     expect(unblocked.isError).toBe(false);
     expect(unblocked.payload?.status).toBe("in_progress");
 
-    // reply_task inherits project/milestone and auto-closes original job
+    // Single-ticket reply_task(event_type=delivery) appends to job_events and routes back to from_member (zhixia)
     const reply = await callTool(
       "reply_task",
       {
         job_id: jobId,
         title: "交付结果",
         details: "已完成全部步骤并附测试报告",
+        event_type: "delivery",
       },
       TOKENS.xiaoman,
     );
     expect(reply.isError).toBe(false);
+    expect(reply.payload?.job_id).toBe(jobId);
     expect(reply.payload?.project).toBe("潮汐");
     expect(reply.payload?.milestone).toBe("0.2");
     expect(reply.payload?.to_member).toBe("zhixia");
-    const replyId = String(reply.payload?.job_id);
 
-    const originalAfterReply = await callTool("get_task_result", { job_id: jobId }, TOKENS.zhixia);
-    expect(originalAfterReply.payload?.status).toBe("done");
-    expect(originalAfterReply.payload?.closed_by).toBe("xiaoman");
-    expect(originalAfterReply.payload?.closed_via).toBe(replyId);
-
-    // zhixia closes the reply
-    const closedReply = await callTool(
-      "close_task",
-      { job_id: replyId, note: "验收通过" },
+    // Verifier zhixia accepts & closes the single ticket
+    const accepted = await callTool(
+      "accept_task",
+      { job_id: jobId, note: "验收通过" },
       TOKENS.zhixia,
     );
-    expect(closedReply.isError).toBe(false);
-    expect(closedReply.payload?.status).toBe("done");
-    expect(closedReply.payload?.close_note).toBe("验收通过");
+    expect(accepted.isError).toBe(false);
+    expect(accepted.payload?.status).toBe("done");
+    expect(accepted.payload?.closed_by).toBe("zhixia");
+    expect(accepted.payload?.closed_via).toBe("accept");
+    expect(accepted.payload?.close_note).toBe("验收通过");
 
-    // Re-closing a done job fails
-    const reclose = await callTool("close_task", { job_id: replyId }, TOKENS.zhixia);
+    // Re-closing a done job fails via centralized transition table
+    const reclose = await callTool("close_task", { job_id: jobId }, TOKENS.zhixia);
     expect(reclose.isError).toBe(true);
     expect(reclose.payload?.error).toBe("INVALID_STATE");
   });
