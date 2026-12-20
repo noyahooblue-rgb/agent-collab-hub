@@ -10,7 +10,7 @@
 - 交付附 CI 链接；改接口/迁移附兼容说明与回滚办法；界面改动附截图对照。
 
 ## 不要动（要改先问用户）
-- .github/、migrations/（已上线迁移）、wrangler.toml、本文件、REVIEW.md
+- .github/、migrations/（已上线迁移）、wrangler.toml、package.json、package-lock.json、本文件、REVIEW.md
 
 ## 直接做 / 先问
 - 直接做：分支上改代码、跑测试、开 PR。
