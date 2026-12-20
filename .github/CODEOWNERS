@@ -1,0 +1,9 @@
+# 决定合并规则的文件归仓库所有者本人（7k96q8pq）
+/.github/ @noyahooblue-rgb
+/AGENTS.md @noyahooblue-rgb
+/REVIEW.md @noyahooblue-rgb
+/.github/CODEOWNERS @noyahooblue-rgb
+/package.json @noyahooblue-rgb
+/package-lock.json @noyahooblue-rgb
+/wrangler.toml @noyahooblue-rgb
+/migrations/ @noyahooblue-rgb

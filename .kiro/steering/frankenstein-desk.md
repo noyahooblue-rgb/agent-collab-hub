@@ -1,5 +1,5 @@
 ---
-inclusion: always
+inclusion: manual
 ---
 
 # 项目背景：agent-collab-hub 与「缝合怪工位」
